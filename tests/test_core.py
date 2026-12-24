@@ -164,10 +164,6 @@ class TestCatalogs(unittest.TestCase):
         self.assertTrue(100 < ev[0]["dist_km"] < 130)
         self.assertGreater(ev[0]["t_s"], ev[0]["t_p"])
 
-    def test_detectable(self):
-        self.assertTrue(catalogs.detectable(4.5, 100))
-        self.assertFalse(catalogs.detectable(3.0, 500))
-
 
 class TestClockAndPng(unittest.TestCase):
     def test_sample_clock_learns_rate(self):

@@ -1,19 +1,25 @@
-import { state, get, post, patch, h, card, configForm, num, fmtAcc, toast, errToast, confirm, modal } from '../lib.js';
+import { state, on, get, post, patch, h, card, configForm, num, fmtAcc, toast, errToast, confirm, modal } from '../lib.js';
 
 export default async function (root) {
-  const a = state.acq || {};
   const s = state.cfg.sensor;
-  const kv = (pairs) => h('div', { class: 'kv' }, pairs.flatMap(([k, v]) => [h('span', {}, k), h('span', {}, v ?? '–')]));
-  const info = kv([
+  const kv = (pairs) => h('div', { class: 'kv' }, pairs.filter(Boolean).flatMap(([k, v]) => [h('span', {}, k), h('span', {}, v ?? '–')]));
+  const info = h('div');
+  const render = () => {
+    const a = state.acq;
+    if (!a) { info.replaceChildren(h('div', { class: 'muted' }, 'In attesa dei dati dal sensore…')); return; }
+    info.replaceChildren(kv([
     ['Stato', a.sensor_ok ? 'attivo' : `non disponibile: ${a.sensor_error || '?'}`],
     ['Chip', a.sensor?.chip], ['Driver', a.driver], ['Bus / indirizzo', a.sensor?.bus != null ? `i2c-${a.sensor.bus} @ 0x${(+a.sensor.address).toString(16)}` : '–'],
-    ['Campionamento', `${num(a.fs, 3)} Hz misurati (nominale ${a.fs_nominal} Hz)`], ['Fondo scala', `±${a.sensor?.range_g ?? s.range_g} g`],
+    ['Campionamento', `${num(a.fs, 3)} Hz misurati (nominale ${a.fs_nominal ?? s.sample_rate} Hz)`], ['Fondo scala', `±${a.sensor?.range_g ?? s.range_g} g`],
     ['Filtro anti-alias (DLPF)', `${a.sensor?.dlpf_hz ?? '?'} Hz`], ['Temperatura', `${num(a.temp, 2)} °C`],
     ['Risoluzione', `${num(1000 / ({ 2: 16384, 4: 8192, 8: 4096, 16: 2048 }[s.range_g]) * 1000, 0)} µg per conteggio`],
     ['Buchi / overflow / errori I2C', `${a.counters?.gaps || 0} / ${a.counters?.overflows || 0} / ${a.counters?.i2c_errors || 0}`],
     ['Orientamento', `E=${s.axis_map.E} · N=${s.axis_map.N} · Z=${s.axis_map.Z}`],
+    a.tilt_deg != null ? ['Inclinazione / gravità', h('span', { style: a.tilt_deg > 5 ? { color: 'var(--bad)' } : {} }, `${num(a.tilt_deg, 1)}° dalla verticale · ${num(a.gravity_g, 3)} g`)] : null,
     ['Offset (g)', `E ${num(s.offsets_g.E, 4)} · N ${num(s.offsets_g.N, 4)} · Z ${num(s.offsets_g.Z, 4)}`],
-  ]);
+    ]));
+  };
+  render();
   const out = h('div', { class: 'stack' });
   const act = (label, fn, cls = '') => h('button', { class: cls, disabled: !state.admin, onclick: async (ev) => {
     ev.target.disabled = true; try { await fn(); } catch (e) { errToast(e); } finally { ev.target.disabled = false; } } }, label);
@@ -22,7 +28,13 @@ export default async function (root) {
       act('Calibra (azzera offset)', async () => {
         if (!await confirm('Calibrazione', 'Il sensore deve essere fermo e in bolla. Misuro per 10 secondi la gravità e azzero gli offset: E e N a 0 g, Z a 1 g. Non toccare il box durante la misura.', 'Avvia')) return;
         toast('Misura in corso (10 s)…');
-        const r = await post('/api/sensor/calibrate', { seconds: 10 });
+        let r = await post('/api/sensor/calibrate', { seconds: 10 });
+        if (r.tilted && !r.applied) {
+          const go = await confirm('Sensore inclinato', `Il sensore è storto di ${num(r.tilt_deg, 1)}°: più di quanto si possa spiegare con l'errore di zero del chip (al massimo ${r.max_tilt_deg}°). Salvare gli offset nasconderebbe l'inclinazione senza correggerla: l'asse Z resterebbe obliquo. Conviene metterlo in bolla e ripetere.`, 'Salva comunque', true);
+          if (!go) { toast('Calibrazione non salvata', 'warn'); return; }
+          toast('Ripeto la misura (10 s)…');
+          r = await post('/api/sensor/calibrate', { seconds: 10, force: true });
+        }
         out.prepend(h('div', { class: 'note ok' }, `Calibrazione: medie E ${num(r.mean_g[0], 5)} · N ${num(r.mean_g[1], 5)} · Z ${num(r.mean_g[2], 5)} g; inclinazione ${num(r.tilt_deg, 2)}°; rumore ${r.std_mg.map((x) => num(x, 2)).join(' / ')} mg. Offset salvati.`));
         toast('Calibrazione salvata', 'ok');
       }, 'primary'),
@@ -71,10 +83,16 @@ export default async function (root) {
     { path: 'sensor.offsets_g.N', label: 'Offset N', type: 'number', unit: 'g', step: 0.0001 },
     { path: 'sensor.offsets_g.Z', label: 'Offset Z', type: 'number', unit: 'g', step: 0.0001 },
   ];
+  // E × N deve dare Z (terna destrorsa), altrimenti il moto registrato è specchiato
+  const vec = (sp) => 'xyz'.split('').map((c) => (sp[1] === c ? (sp[0] === '-' ? -1 : 1) : 0));
+  const [E, N, Z] = ['E', 'N', 'Z'].map((k) => vec(s.axis_map[k]));
+  const mirrored = Z[0] * (E[1] * N[2] - E[2] * N[1]) + Z[1] * (E[2] * N[0] - E[0] * N[2]) + Z[2] * (E[0] * N[1] - E[1] * N[0]) < 0;
   root.append(h('div', { class: 'stack' },
+    mirrored ? h('div', { class: 'note warn' }, `Gli assi E=${s.axis_map.E}, N=${s.axis_map.N}, Z=${s.axis_map.Z} sono specchiati: est e ovest risultano invertiti rispetto al nord e la rotazione impostata in Stazione non può correggerlo. Scambia E con N, oppure cambia il segno di uno dei due.`) : null,
     h('div', { class: 'grid g2' }, card('Stato del sensore', info), card('Strumenti', tools)),
     card('Configurazione', configForm(fields)),
     card('Limiti fisici dell\'MPU-6050', h('div', { class: 'muted' },
       h('p', {}, 'È un accelerometro MEMS a 16 bit pensato per droni e smartphone: rumore ~400 µg/√Hz, cioè 2-4 mg RMS nella banda sismica. Sente bene scosse locali e vicine percepibili dalle persone (intensità III e oltre) e terremoti forti regionali; non vede il microsisma né i terremoti lontani di magnitudo moderata.'),
       h('p', {}, 'Per migliorarne la resa: fissalo rigidamente (vite o colla epossidica, non colla a caldo) su un pavimento al piano terra o in cantina, lontano da elettrodomestici; stabilizza la temperatura; evita cavi Dupont penzolanti che trasmettono vibrazioni.')))));
+  return on((m) => { if (m.t === 'status') render(); });
 }

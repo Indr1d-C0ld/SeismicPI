@@ -7,7 +7,7 @@ Wants=seismicpi-acq.service
 Type=simple
 User=seismic
 Group=seismic
-SupplementaryGroups=gpio i2c systemd-journal netdev
+SupplementaryGroups=gpio i2c systemd-journal netdev video
 WorkingDirectory=/opt/seismicpi
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # LED di stato (overlay gpio-led): il kernel crea i file di controllo di proprietà di root;

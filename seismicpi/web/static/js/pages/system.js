@@ -20,7 +20,7 @@ export default async function (root) {
       thr.undervoltage_now ? '⚡ Sottotensione ADESSO: l\'alimentatore non basta, rischio di corruzione della SD e di letture sbagliate.' :
         thr.throttled_now ? 'CPU rallentata (throttling) in questo momento.' :
           thr.undervoltage_past || thr.throttled_past ? `Dall'avvio si sono verificati: ${[thr.undervoltage_past && 'sottotensione', thr.throttled_past && 'throttling'].filter(Boolean).join(', ')}.` :
-            'Alimentazione regolare, nessun throttling dall\'avvio.', h('span', { class: 'muted' }, ` (codice ${thr.raw})`)) : h('div', { class: 'note' }, 'vcgencmd non disponibile: dati di alimentazione non leggibili.');
+            thr.raw ? 'Alimentazione regolare, nessun throttling dall\'avvio.' : 'Nessuna sottotensione in questo momento.', h('span', { class: 'muted' }, thr.raw ? ` (codice ${thr.raw})` : ' (dal kernel: si conosce solo la sottotensione attuale)')) : h('div', { class: 'note' }, 'Dati di alimentazione non leggibili: vcgencmd non risponde (l\'utente seismic deve far parte del gruppo video: rilancia install.sh) e il kernel non espone l\'allarme di sottotensione. Non significa che l\'alimentazione sia a posto.');
     body.replaceChildren(h('div', { class: 'stack' }, thrBox,
       h('div', { class: 'grid g4' },
         h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Temperatura SoC'), h('span', { class: 'value' }, num(x.temp, 1), h('small', {}, ' °C')), meter(x.temp, 65, 75)),
@@ -55,7 +55,7 @@ export default async function (root) {
       { path: 'storage.flush_interval_s', label: 'Scrittura su SD a blocchi ogni', type: 'number', unit: 's', help: 'Blocchi più grandi = meno cicli di scrittura (e più dati persi in caso di blackout).' },
       { path: 'storage.heli_flush_s', label: 'Salvataggio del rullo ogni', type: 'number', unit: 's' },
       { path: 'storage.stats_batch_minutes', label: 'Statistiche scritte a gruppi di', type: 'number', unit: 'minuti' },
-      { path: 'storage.helicorder_retention_days', label: 'Conservazione del rullo', type: 'number', unit: 'giorni', help: '2,8 MB per giorno.' },
+      { path: 'storage.helicorder_retention_days', label: 'Conservazione del rullo', type: 'number', unit: 'giorni', help: '2,8 MB per giorno, circa 1 GB l\'anno.' },
       { path: 'storage.stats_retention_days', label: 'Conservazione statistiche', type: 'number', unit: 'giorni' },
       { path: 'storage.min_free_mb', label: 'Spazio libero minimo', type: 'number', unit: 'MB', help: 'Sotto questa soglia si eliminano i dati grezzi più vecchi.' },
     ];
@@ -68,7 +68,8 @@ export default async function (root) {
       h('div', { class: 'stack' },
         card('Occupazione', kv([['Dati grezzi', `${fmtBytes(s.raw_total)} (${s.raw_mode})`], ['Rullo', fmtBytes(s.heli)], ['Eventi', fmtBytes(s.events)], ['Database', fmtBytes(s.db)],
           ['SD', `${fmtBytes(s.disk.used)} usati di ${fmtBytes(s.disk.total)}`], ['RAM condivisa', s.ram ? `${fmtBytes(s.ram.used)} di ${fmtBytes(s.ram.total)}` : '–'],
-          ['Scritture stimate del sismografo', `${fmtBytes(s.sd_writes_per_day.total)}/giorno + eventi`]])),
+          ['Scritture stimate del sismografo', `${fmtBytes(s.sd_writes_per_day.total)}/giorno + eventi`],
+          ['Scritture misurate (24 ore)', `${fmtBytes(s.sd_measured_24h.bytes)} in ${num(s.sd_measured_24h.minutes / 60, 1)} ore, sistema operativo compreso`]])),
         card('Cosa fa l\'installazione per la SD', h('ul', { class: 'muted' },
           h('li', {}, 'registro di sistema (journald) solo in RAM, massimo 16 MB'), h('li', {}, '/tmp in RAM (tmpfs)'),
           h('li', {}, 'swap su SD disattivato (resta lo zram compresso in RAM, se presente)'), h('li', {}, 'filesystem montato con noatime e commit ogni 120 s'),
@@ -122,7 +123,7 @@ export default async function (root) {
         } }, 'Cambia password')))),
       card('Accesso', configForm([
         { path: 'web.username', label: 'Nome utente amministratore' },
-        { path: 'web.public_readonly', label: 'Consenti la consultazione senza accesso (sola lettura)', type: 'check', help: 'Chi è nella tua rete può vedere grafici ed eventi senza password; le impostazioni restano protette.' },
+        { path: 'web.public_readonly', label: 'Consenti la consultazione senza accesso (sola lettura)', type: 'check', help: 'Chi raggiunge la pagina vede grafici, eventi e statistiche senza password. Non vede impostazioni, rete, allerte, sistema e note; la posizione è arrotondata a circa 10 km. Il segnale in diretta può comunque rivelare quando in casa c\'è qualcuno che cammina.' },
         { path: 'web.session_days', label: 'Durata delle sessioni', type: 'number', unit: 'giorni', min: 1, max: 365 },
       ])),
       card('Sessioni attive', h('div', {}, h('table', {}, h('tbody', {}, sess.map((s) => h('tr', {}, h('td', {}, s.current ? h('b', {}, 'questa') : s.token), h('td', {}, s.ip), h('td', { class: 'wrap' }, (s.ua || '').slice(0, 60)), h('td', {}, fmtAgo(s.created)))))),

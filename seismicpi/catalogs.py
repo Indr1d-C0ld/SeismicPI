@@ -9,10 +9,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import math
 import time
 
-from . import dsp
+from . import dsp, sensitivity
+from .db import transaction
 
 log = logging.getLogger("seismicpi.catalogs")
 
@@ -90,51 +90,97 @@ def is_duplicate(con, ev) -> bool:
     return any(dsp.haversine_km(x[0], x[1], ev["lat"], ev["lon"]) < 80 for x in r)
 
 
+REVISION_S, REVISION_KM = 3.0, 30.0
+
+
+def find_revision(con, ev, current: set) -> str | None:
+    """L'INGV cambia l'identificativo di un terremoto quando passa dalla stima automatica a quella
+    rivista: stessa fonte, stesso istante, stesso posto, id nuovo. Restituisce l'id da sostituire.
+    Gli id ancora presenti nella risposta (`current`) sono terremoti distinti e non si toccano."""
+    for r in con.execute("SELECT id, lat, lon FROM catalog WHERE source = ? AND id != ? AND t_origin BETWEEN ? AND ?",
+                         (ev["source"], ev["id"], ev["t_origin"] - REVISION_S, ev["t_origin"] + REVISION_S)):
+        if r[0] not in current and dsp.haversine_km(r[1], r[2], ev["lat"], ev["lon"]) < REVISION_KM:
+            return r[0]
+    return None
+
+
+def _rename(con, old: str, new: str) -> None:
+    con.execute("UPDATE catalog SET id=? WHERE id=?", (new, old))
+    con.execute("UPDATE events SET catalog_id=? WHERE catalog_id=?", (new, old))
+
+
+def dedupe(con) -> int:
+    """Unisce i doppioni lasciati dalle versioni precedenti: resta la scheda aggiornata per ultima e
+    gli eventi locali associati all'altra passano a questa."""
+    pairs = con.execute(
+        "SELECT a.id, a.lat, a.lon, a.local_event, b.id, b.lat, b.lon, b.local_event FROM catalog a JOIN catalog b "
+        "ON b.t_origin BETWEEN a.t_origin - ? AND a.t_origin + ? AND b.source = a.source AND b.id != a.id "
+        "AND (b.fetched < a.fetched OR (b.fetched = a.fetched AND b.id < a.id))", (REVISION_S, REVISION_S)).fetchall()
+    gone = set()
+    with transaction(con):
+        for keep, la, lo, loc, old, la2, lo2, loc2 in pairs:
+            if keep in gone or old in gone or dsp.haversine_km(la, lo, la2, lo2) >= REVISION_KM:
+                continue
+            con.execute("UPDATE events SET catalog_id=? WHERE catalog_id=?", (keep, old))
+            if loc is None and loc2 is not None:
+                con.execute("UPDATE catalog SET local_event=? WHERE id=?", (loc2, keep))
+            con.execute("DELETE FROM catalog WHERE id=?", (old,))
+            gone.add(old)
+    return len(gone)
+
+
+FIELDS = ("t_origin", "lat", "lon", "depth_km", "mag", "mag_type", "place", "dist_km", "azimuth", "t_p", "t_s")
+
+
 def store(con, events: list[dict]) -> list[dict]:
-    """Inserisce gli eventi nuovi e restituisce quelli effettivamente aggiunti."""
+    """Inserisce gli eventi nuovi e restituisce quelli effettivamente aggiunti.
+
+    A ogni giro le agenzie rimandano sempre gli stessi terremoti: si scrive solo ciò che è cambiato
+    (riscriverli tutti costava una ventina di MB al giorno sulla SD)."""
     new = []
     now = time.time()
-    for ev in events:
-        if con.execute("SELECT 1 FROM catalog WHERE id=?", (ev["id"],)).fetchone():
-            con.execute("UPDATE catalog SET mag=?, mag_type=?, lat=?, lon=?, depth_km=?, place=?, dist_km=?,"
-                        " azimuth=?, t_p=?, t_s=?, fetched=? WHERE id=?",
-                        (ev["mag"], ev["mag_type"], ev["lat"], ev["lon"], ev["depth_km"], ev["place"],
-                         ev["dist_km"], ev["azimuth"], ev["t_p"], ev["t_s"], now, ev["id"]))
-            continue
-        if is_duplicate(con, ev):
-            continue
-        con.execute("INSERT INTO catalog(id, source, t_origin, lat, lon, depth_km, mag, mag_type, place, dist_km,"
-                    " azimuth, t_p, t_s, fetched) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (ev["id"], ev["source"], ev["t_origin"], ev["lat"], ev["lon"], ev["depth_km"], ev["mag"],
-                     ev["mag_type"], ev["place"], ev["dist_km"], ev["azimuth"], ev["t_p"], ev["t_s"], now))
-        new.append(ev)
+    current = {e["id"] for e in events}
+    with transaction(con):
+        for ev in events:
+            vals = [ev[k] for k in FIELDS]
+            old = con.execute(f"SELECT {', '.join(FIELDS)} FROM catalog WHERE id=?", (ev["id"],)).fetchone()
+            if old is None:
+                rev = find_revision(con, ev, current)
+                if rev:
+                    _rename(con, rev, ev["id"])
+                elif is_duplicate(con, ev):
+                    continue
+                else:
+                    con.execute(f"INSERT INTO catalog(id, source, {', '.join(FIELDS)}, fetched) "
+                                f"VALUES (?, ?, {', '.join('?' * len(FIELDS))}, ?)", [ev["id"], ev["source"], *vals, now])
+                    new.append(ev)
+                    continue
+            elif list(old) == vals:
+                continue
+            con.execute(f"UPDATE catalog SET {', '.join(f + '=?' for f in FIELDS)}, fetched=? WHERE id=?",
+                        [*vals, now, ev["id"]])
     return new
-
-
-def detectable(mag, dist_km, margin=0.5) -> bool:
-    """Un MEMS da 2-4 mg di rumore vede in pratica: M2 a 10 km, M4 a 100 km, M6 a 1000 km
-    (stima empirica prudente; margin abbassa la soglia per non perdere casi limite)."""
-    if mag is None or dist_km is None:
-        return False
-    return mag >= 2 + 2 * math.log10(max(dist_km, 10) / 10) - margin
 
 
 def correlate(con, window_s: float, since: float) -> list[tuple[int, str]]:
     """Associa eventi locali non ancora associati agli eventi di catalogo compatibili.
 
     Un trigger è compatibile se cade tra (arrivo P − finestra) e (arrivo S + finestra + durata
-    stimata della coda). Restituisce le coppie (evento locale, evento catalogo) appena associate.
+    stimata della coda) e se il suo picco non è molto più forte di quello che quel terremoto può
+    produrre a quella distanza: un passo in casa durante un M3 a 200 km non è una conferma.
+    Restituisce le coppie (evento locale, evento catalogo) appena associate.
     """
     matches = []
     cats = con.execute("SELECT * FROM catalog WHERE t_origin > ? AND t_p IS NOT NULL ORDER BY mag DESC",
                        (since,)).fetchall()
     for c in cats:
-        if not detectable(c["mag"], c["dist_km"]):
-            continue
+        if not sensitivity.plausible_match(0.0, c["mag"], c["dist_km"], c["depth_km"]):
+            continue                     # atteso sotto 0,5 mg anche con il massimo scarto: invisibile
         coda = min(300, 10 + (c["dist_km"] or 0) / 20)
         lo, hi = c["t_p"] - window_s, c["t_s"] + window_s + coda
-        r = con.execute("SELECT id, extra, class FROM events WHERE catalog_id IS NULL AND t_trigger BETWEEN ? AND ?"
-                        " AND class NOT IN ('impulso', 'manuale', 'test') ORDER BY pga DESC LIMIT 1", (lo, hi)).fetchone()
+        found = con.execute("SELECT id, extra, class, pga FROM events WHERE catalog_id IS NULL AND t_trigger BETWEEN ? AND ?"
+                            " AND class NOT IN ('impulso', 'manuale', 'test') ORDER BY pga DESC", (lo, hi)).fetchall()
+        r = next((e for e in found if sensitivity.plausible_match(e["pga"], c["mag"], c["dist_km"], c["depth_km"])), None)
         if not r:
             continue
         extra = json.loads(r["extra"] or "{}")

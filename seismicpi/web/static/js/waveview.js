@@ -73,7 +73,8 @@ export function waveView(data, { tTrigger = null, markers = [] } = {}) {
     const [hp, lp] = state.cfg.processing ? [state.cfg.processing.trigger_highpass_hz, state.cfg.processing.trigger_lowpass_hz] : [1, 20];
     const tf = ['e', 'n', 'z'].map((k) => dsp.filter(data[k], fs, { hp, lp }));
     const cf = tf[0].map((v, i) => Math.hypot(v ?? 0, tf[1][i] ?? 0, tf[2][i] ?? 0));
-    ratio.setData(t, [dsp.stalta(cf, fs, state.cfg.trigger.sta_s, Math.min(state.cfg.trigger.lta_s, n / fs / 3))]);
+    const tr = state.cfg.trigger, pre = tTrigger ? tTrigger - data.t0 - 2 * tr.sta_s : 0;
+    ratio.setData(t, [dsp.stalta(cf, fs, { sta: tr.sta_s, lta: tr.lta_s, warm: pre > 2 ? pre : n / fs / 3, on: tr.freeze_lta ? tr.on_ratio : 0, off: tr.off_ratio })]);
     ratio.setMarkers(mk());
     const sp = [e, nn, z].map((a) => dsp.spectrum(a, fs, 1024));
     spec.o.y.label = unitLbl(); spec.setData(sp[0].f, sp.map((s) => s.a));

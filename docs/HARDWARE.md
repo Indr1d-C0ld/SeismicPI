@@ -88,8 +88,14 @@ La qualità dei dati dipende più dal montaggio che dal software.
    fermi o, meglio, salda i fili.
 5. **Temperatura stabile.** Il MEMS deriva con la temperatura: evita sole diretto e termosifoni.
 6. **In bolla e orientato.** Allinea un lato del box al nord. Poi, nella dashboard, esegui
-   *Sensore → Orientamento automatico* e *Calibra*, e indica in *Stazione* l'eventuale rotazione
-   rispetto al nord.
+   *Sensore → Orientamento automatico* e *Calibra*, e indica in *Stazione* di quanti gradi, in senso
+   orario, l'asse N del box è girato rispetto al nord: i canali E e N vengono ruotati di conseguenza.
+   La calibrazione toglie l'errore di zero del chip (al massimo circa 3°), non raddrizza un box
+   storto: oltre i 5° la dashboard avvisa.
+
+**Prova di accoppiamento.** Cammina e batti un piede a un paio di metri dal box, guardando *Segnale
+live*: se non si vede nulla il box non sente il pavimento. Se la situazione dura per giorni compare
+l'avviso «stazione sorda».
 
 ## Wi-Fi con chiavetta USB (Pi Zero v1.3 e simili)
 

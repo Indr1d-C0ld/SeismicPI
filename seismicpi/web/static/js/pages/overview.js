@@ -22,6 +22,7 @@ export default async function (root) {
   const noise = new Chart({ height: 180, x: { type: 'time' }, y: { min: 0, label: accUnit(), fmt: (v) => +(v * accFactor()).toPrecision(3) + '' },
     series: [{ name: 'RMS 3D', color: cssVar('--accent'), unit: 'mg' }, { name: 'picco', color: cssVar('--faint'), unit: 'mg' }] });
   const catBody = h('div');
+  const sensBody = h('div');
 
   root.append(h('div', { class: 'stack' },
     tiles,
@@ -31,7 +32,7 @@ export default async function (root) {
       card('Ultimi eventi', evBody, { actions: h('a', { href: '#/eventi', class: 'btn small' }, 'Registro →') })),
     h('div', { class: 'grid g3' },
       h('div', { class: 'card span2' }, h('div', { class: 'card-head' }, h('h2', {}, 'Rullo – ultime 3 ore'), h('a', { href: '#/rullo', class: 'btn small' }, 'Rullo completo →')), heli.el),
-      h('div', { class: 'stack' }, card('Rumore di fondo – 24 ore', noise.el), card('Terremoti recenti (INGV/EMSC)', catBody, { actions: h('a', { href: '#/cataloghi', class: 'btn small' }, 'Tutti →') }))),
+      h('div', { class: 'stack' }, card('Rumore di fondo – 24 ore', noise.el), card('Cosa può sentire la stazione', sensBody), card('Terremoti recenti (INGV/EMSC)', catBody, { actions: h('a', { href: '#/cataloghi', class: 'btn small' }, 'Tutti →') }))),
   ));
 
   function renderTiles() {
@@ -50,6 +51,17 @@ export default async function (root) {
       stat('Sistema', h('span', {}, num(sys.cpu_temp, 0), ' ', h('small', {}, '°C')),
         `disco ${num(sys.disk_pct, 0)}% · ${net.mode === 'ap' ? 'Access Point' : net.mode === 'client' ? (net.wifi?.ssid || 'Wi-Fi') : net.mode || '?'} · su da ${fmtDur(sys.uptime)}`),
     );
+  }
+
+  function renderSens() {
+    const s = state.status?.sensitivity, hl = state.status?.health;
+    if (!s) { sensBody.replaceChildren(h('div', { class: 'muted' }, 'In attesa della misura del rumore di fondo.')); return; }
+    sensBody.replaceChildren(
+      h('p', { style: { marginTop: 0 } }, 'Il trigger scatta da circa ', h('b', {}, fmtAcc(s.threshold_mg)), ' di accelerazione orizzontale. Magnitudo minima per distanza:'),
+      h('table', {}, h('thead', {}, h('tr', {}, s.min_mag.map(([d]) => h('th', { class: 'num' }, `${d} km`)))),
+        h('tbody', {}, h('tr', {}, s.min_mag.map(([, m]) => h('td', { class: 'num' }, h('b', {}, m == null ? '–' : `M${num(m, 1)}`)))))),
+      h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, 'Stima dalla legge di attenuazione ITA10 su roccia: sotto M4 e oltre 200 km è un ordine di grandezza.',
+        hl?.loud_minutes > 0 ? ` Negli ultimi ${hl.days} giorni ${hl.loud_minutes} minuti con vibrazioni sopra il rumore.` : ''));
   }
 
   async function loadEvents() {
@@ -81,17 +93,17 @@ export default async function (root) {
     const lo = v.t[0];
     const i0 = buf.ratioT.findIndex((t) => t >= lo);
     ratio.o.x.min = lo; ratio.o.x.max = v.t[v.t.length - 1];
-    ratio.o.hlines = [{ y: state.acq?.on_ratio || 4, color: cssVar('--bad'), label: 'attacco' }];
+    ratio.o.hlines = [{ y: state.acq?.on_ratio || state.cfg.trigger.on_ratio, color: cssVar('--bad'), label: 'attacco' }];
     ratio.setData(buf.ratioT.slice(Math.max(0, i0)), [buf.ratio.slice(Math.max(0, i0))]);
   };
   stopLoop = drawLoop(loop);
-  renderTiles();
+  renderTiles(); renderSens();
   const off = on((m) => {
     if (m.t === 'status') renderTiles();
     if (m.t === 'event' && m.phase === 'end') { loadEvents(); heli.tick(); }
     if (m.t === 'catalog') loadCatalog();
   });
-  const tilesTimer = setInterval(renderTiles, 5000);
+  const tilesTimer = setInterval(() => { renderTiles(); renderSens(); }, 5000);
   await Promise.all([loadEvents(), loadNoise(), loadCatalog(), heli.load()]).catch((e) => console.error(e));
   heli.startLive(10000);
   return () => { stopLoop(); buf.close(); off(); clearInterval(tilesTimer); heli.destroy(); scope.destroy(); ratio.destroy(); noise.destroy(); };

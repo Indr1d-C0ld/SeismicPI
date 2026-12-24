@@ -13,7 +13,8 @@ export default async function (root) {
   const fmtA = (v) => +(v * accFactor()).toPrecision(3) + '';
   let tab = 'eventi', range = 7;
   const show = (t) => { tab = t; [...tabsEl.children].forEach((b) => b.classList.toggle('on', b.dataset.t === t)); render(); };
-  for (const [k, l] of [['eventi', 'Eventi'], ['rumore', 'Rumore e sensore'], ['inclinazione', 'Inclinazione e deriva'], ['sistema', 'Sistema e telemetria'], ['archivio', 'Archivio']]) {
+  for (const [k, l] of [['eventi', 'Eventi'], ['rumore', 'Rumore e sensore'], ['inclinazione', 'Inclinazione e deriva'],
+    ...(state.admin ? [['sistema', 'Sistema e telemetria'], ['archivio', 'Archivio']] : [])]) {
     tabsEl.append(h('button', { 'data-t': k, onclick: () => show(k) }, l));
   }
   const rangeSeg = seg([[1, '24 h'], [7, '7 g'], [30, '30 g'], [90, '90 g'], [365, '1 anno']], range, (v) => { range = v; render(); });
@@ -50,8 +51,9 @@ export default async function (root) {
         h('div', { class: 'grid g4' },
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Eventi'), h('span', { class: 'value' }, tot), h('span', { class: 'sub' }, `in ${range} giorni`)),
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Possibili sismi'), h('span', { class: 'value' }, (s.by_class.find((r) => r[0] === 'possibile_sisma')?.[1] || 0) + (s.by_class.find((r) => r[0] === 'sisma_confermato')?.[1] || 0)), h('span', { class: 'sub' }, `di cui confermati ${s.by_class.find((r) => r[0] === 'sisma_confermato')?.[1] || 0}`)),
-          h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Terremoti vicini (cataloghi)'), h('span', { class: 'value' }, s.catalog_near), h('span', { class: 'sub' }, `rilevati: ${s.catalog_seen} (${s.catalog_near ? Math.round(s.catalog_seen / s.catalog_near * 100) : 0}%)`)),
+          h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Terremoti vicini (cataloghi)'), h('span', { class: 'value' }, s.catalog_near), h('span', { class: 'sub' }, `percepibili da qui: ${s.catalog_expected} · rilevati: ${s.catalog_seen}`)),
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'PGA massima'), h('span', { class: 'value' }, s.top[0] ? fmtAcc(s.top[0].pga) : '–'), h('span', { class: 'sub' }, s.top[0] ? fmtDT(s.top[0].t_trigger) : ''))),
+        s.catalog_best ? h('div', { class: 'note' }, `Il terremoto che avrebbe dovuto scuotere di più la stazione è il M${num(s.catalog_best.mag, 1)} ${s.catalog_best.place} del ${fmtDT(s.catalog_best.t_origin, false)}, a ${num(s.catalog_best.dist_km, 0)} km: attesi ${fmtAcc(s.catalog_best.expected_pga)}, contro i ${fmtAcc(s.threshold_mg)} che servono per far scattare il trigger.`) : null,
         card('Eventi al giorno per classe', daily.el),
         h('div', { class: 'grid g2' }, card('Distribuzione oraria (ora locale)', hrs.el), card(`Istogramma PGA (${accUnit()})`, hist.el)),
         h('div', { class: 'grid g2' }, card('Curva cumulativa delle ampiezze (tipo Gutenberg-Richter)', cum.el), card('Frequenza dominante e durata per classe', fd.el)),
@@ -84,7 +86,7 @@ export default async function (root) {
       const vals = rows.map((r) => r.rms_v).filter((v) => v != null).sort((a, b) => a - b);
       const pct = (p) => vals.length ? vals[Math.floor(p * (vals.length - 1))] : null;
       body.replaceChildren(h('div', { class: 'stack' },
-        h('div', { class: 'grid g4' }, ...[['5° percentile (notte quieta)', pct(0.05)], ['Mediana', pct(0.5)], ['95° percentile', pct(0.95)], ['Soglia minima rilevabile ≈', pct(0.5) ? pct(0.5) * state.cfg.trigger.on_ratio ** 0.5 : null]]
+        h('div', { class: 'grid g4' }, ...[['5° percentile (notte quieta)', pct(0.05)], ['Mediana', pct(0.5)], ['95° percentile', pct(0.95)], ['Il trigger scatta da ≈', state.status?.sensitivity?.threshold_mg]]
           .map(([l, v]) => h('div', { class: 'card stat' }, h('span', { class: 'label' }, l), h('span', { class: 'value' }, fmtAcc(v))))),
         card('Rumore di fondo RMS per componente (trascina per ingrandire)', n1.el),
         card('Dinamica del rumore (scala logaritmica)', n2.el),
@@ -134,7 +136,8 @@ export default async function (root) {
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Scritto su SD nel periodo'), h('span', { class: 'value' }, fmtBytes(totSd)), h('span', { class: 'sub' }, `≈ ${fmtBytes(totSd / Math.max(1, range))} al giorno (tutto il sistema)`)),
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Temperatura CPU max'), h('span', { class: 'value' }, num(Math.max(...rows.map((r) => r.cpu_temp || 0)), 1), h('small', {}, ' °C'))),
           h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'CPU media'), h('span', { class: 'value' }, num(rows.reduce((a, r) => a + (r.cpu_pct || 0), 0) / Math.max(1, rows.length), 0), h('small', {}, ' %'))),
-          h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Minuti in sottotensione'), h('span', { class: 'value' }, rows.reduce((a, r) => a + (r.undervoltage || 0), 0)))),
+          h('div', { class: 'card stat' }, h('span', { class: 'label' }, 'Minuti in sottotensione'), h('span', { class: 'value' }, rows.some((r) => r.undervoltage != null) ? rows.reduce((a, r) => a + (r.undervoltage || 0), 0) : '–'),
+            h('span', { class: 'sub' }, rows.some((r) => r.undervoltage != null) ? '' : 'dato non leggibile su questo sistema'))),
         h('div', { class: 'grid g2' }, card('CPU e memoria', c1.el), card('Temperatura SoC', c2.el)),
         h('div', { class: 'grid g2' }, card('Frequenza CPU', c3.el), card('Scritture sulla SD (KB per intervallo)', c4.el)),
         h('div', { class: 'grid g2' }, card('Traffico Wi-Fi (KB per intervallo)', c5.el), card('Segnale Wi-Fi e occupazione disco', c6.el)),
@@ -153,7 +156,8 @@ export default async function (root) {
             h('span', {}, 'Rullo'), h('span', {}, fmtBytes(w.helicorder) + '/giorno (a blocchi ogni ' + state.cfg.storage.heli_flush_s / 60 + ' min)'),
             h('span', {}, 'Statistiche'), h('span', {}, '≈ ' + fmtBytes(w.stats) + '/giorno (a gruppi di ' + state.cfg.storage.stats_batch_minutes + ' min)'),
             h('span', {}, 'Eventi'), h('span', {}, '≈ 60-400 KB per evento'),
-            h('span', {}, 'Totale stimato'), h('b', {}, fmtBytes(w.total) + '/giorno + eventi'))),
+            h('span', {}, 'Totale stimato'), h('b', {}, fmtBytes(w.total) + '/giorno + eventi'),
+            h('span', {}, 'Misurato nelle ultime 24 ore'), h('b', {}, s.sd_measured_24h.minutes > 1380 ? `${fmtBytes(s.sd_measured_24h.bytes)} in tutto (sistema operativo compreso)` : `${fmtBytes(s.sd_measured_24h.bytes)} in ${num(s.sd_measured_24h.minutes / 60, 1)} ore`))),
           card('Spazio', h('div', { class: 'kv' },
             h('span', {}, 'SD totale'), h('span', {}, fmtBytes(s.disk.total)), h('span', {}, 'SD libera'), h('span', {}, `${fmtBytes(s.disk.free)} (${num(100 - s.disk.pct, 0)}%)`),
             h('span', {}, 'RAM condivisa (/dev/shm)'), h('span', {}, s.ram ? `${fmtBytes(s.ram.used)} usati di ${fmtBytes(s.ram.total)}` : '–'),

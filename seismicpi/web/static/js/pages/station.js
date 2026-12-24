@@ -12,7 +12,7 @@ export default async function (root) {
     { path: 'station.longitude', label: 'Longitudine', type: 'number', unit: '°', step: 0.00001 },
     { path: 'station.elevation_m', label: 'Quota', type: 'number', unit: 'm s.l.m.', step: 1 },
     { path: 'station.north_offset_deg', label: 'Rotazione del box rispetto al nord', type: 'number', unit: '°', step: 1,
-      help: 'Di quanti gradi (in senso orario) l\'asse "N" del sensore è ruotato rispetto al nord geografico. Serve per interpretare il moto della particella.' },
+      help: 'Di quanti gradi (in senso orario) l\'asse "N" del sensore è ruotato rispetto al nord geografico. Le componenti E e N vengono ruotate di conseguenza, da questo momento in poi: i dati già registrati non cambiano. Dopo averlo modificato ripeti la calibrazione.' },
     { path: 'station.floor', label: 'Piano / collocazione', help: 'Es. "cantina, su pavimento in cemento".' },
     { path: 'station.timezone', label: 'Fuso orario', help: 'Il Pi lavora in UTC; la dashboard mostra l\'ora del browser oppure UTC.' },
     { path: 'station.site_notes', label: 'Note sul sito', type: 'textarea', wide: true },

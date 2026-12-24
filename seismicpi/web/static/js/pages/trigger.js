@@ -8,9 +8,9 @@ export default async function (root) {
     { path: 'trigger.enabled', label: 'Rilevamento eventi attivo', type: 'check', help: 'Se disattivato il sismografo continua a registrare rullo e statistiche, ma non crea eventi.' },
     { path: 'trigger.channel', label: 'Canale di trigger', type: 'select', options: [['vector', 'modulo 3D (consigliato)'], ['Z', 'solo verticale'], ['horizontal', 'piano orizzontale'], ['E', 'solo E'], ['N', 'solo N'], ['any', 'qualsiasi asse']],
       help: 'Su quale combinazione di assi si calcola l\'energia per il confronto STA/LTA.' },
-    { path: 'trigger.sta_s', label: 'Finestra STA (breve)', type: 'number', unit: 's', min: 0.05, max: 10, step: 0.1, help: 'Media a breve termine: 0,3-1 s per eventi locali, 1-3 s per terremoti lontani.' },
+    { path: 'trigger.sta_s', label: 'Finestra STA (breve)', type: 'number', unit: 's', min: 0.05, max: 10, step: 0.1, help: 'Media a breve termine. Più è lunga, più il rumore si livella e più bassa può essere la soglia: 1,5 s con un MEMS, 0,3-1 s solo per segnali forti.' },
     { path: 'trigger.lta_s', label: 'Finestra LTA (lunga)', type: 'number', unit: 's', min: 2, max: 600, step: 1, help: 'Rumore di fondo di riferimento: 20-60 s. Più lunga = più stabile ma più lenta ad adattarsi.' },
-    { path: 'trigger.on_ratio', label: 'Soglia di attacco', type: 'number', min: 1.2, max: 50, step: 0.1, help: 'Il trigger scatta quando STA/LTA supera questo valore. Più alta = meno falsi allarmi.' },
+    { path: 'trigger.on_ratio', label: 'Soglia di attacco', type: 'number', min: 1.2, max: 50, step: 0.1, help: 'Il trigger scatta quando STA/LTA supera questo valore. Con STA di 1,5 s il solo rumore del sensore arriva a 1,64 in due mesi; con 0,6 s arriva a 2.' },
     { path: 'trigger.off_ratio', label: 'Soglia di stacco', type: 'number', min: 0.5, max: 20, step: 0.1, help: 'L\'evento termina quando STA/LTA scende sotto questo valore.' },
     { path: 'trigger.min_sta_mg', label: 'Ampiezza minima STA', type: 'number', unit: 'mg RMS', min: 0, step: 0.1, help: 'Evita trigger in notti molto quiete quando LTA è minuscolo e basta un niente per raddoppiarlo.' },
     { path: 'trigger.pga_threshold_mg', label: 'Trigger ad accelerazione assoluta', type: 'number', unit: 'mg', min: 0, step: 1, help: 'Scatta comunque se il modulo 3D supera questo valore (0 = disattivato). Utile per scosse forti con inizio graduale.' },
@@ -24,7 +24,8 @@ export default async function (root) {
     { section: 'Filtri digitali (sul Pi)' },
     { path: 'processing.trigger_highpass_hz', label: 'Trigger: passa-alto', type: 'number', unit: 'Hz', step: 0.1, help: 'Toglie gravità e derive lente prima del calcolo dell\'energia.' },
     { path: 'processing.trigger_lowpass_hz', label: 'Trigger: passa-basso', type: 'number', unit: 'Hz', step: 1, help: 'Toglie il rumore ad alta frequenza (motori, ventole). I terremoti stanno quasi tutti sotto i 15 Hz.' },
-    { path: 'processing.display_highpass_hz', label: 'Live e rullo: passa-alto', type: 'number', unit: 'Hz', step: 0.05, help: 'Filtro dei dati mostrati in diretta e sul rullo (PGA inclusa).' },
+    { path: 'processing.measure_lowpass_hz', label: 'Misura di PGA e intensità: passa-basso', type: 'number', unit: 'Hz', step: 1, help: 'Oltre i 20 Hz c\'è soprattutto rumore del sensore, che gonfierebbe i picchi.' },
+    { path: 'processing.display_highpass_hz', label: 'Live e rullo: passa-alto', type: 'number', unit: 'Hz', step: 0.05, help: 'Filtro dei dati mostrati in diretta e sul rullo; vale anche per la PGA.' },
     { path: 'processing.velocity_highpass_hz', label: 'Velocità (PGV): passa-alto', type: 'number', unit: 'Hz', step: 0.05, help: 'Contro la deriva dell\'integrazione. 0,1-0,5 Hz con un MEMS.' },
   ];
   // anteprima: il rapporto STA/LTA live con le soglie configurate
@@ -32,13 +33,13 @@ export default async function (root) {
   const ratio = new Chart({ height: 200, x: { type: 'time' }, y: { min: 0, label: 'STA/LTA' }, legend: false, series: [{ name: 'STA/LTA', color: cssVar('--violet'), type: 'step' }] });
   const info = h('div', { class: 'kv' });
   const presets = h('div', { class: 'row' }, ...[
-    ['Sensibile', { sta_s: 0.5, lta_s: 30, on_ratio: 3, off_ratio: 1.4, min_sta_mg: 0.5 }, 'più eventi, più falsi allarmi'],
-    ['Bilanciato', { sta_s: 0.6, lta_s: 30, on_ratio: 4, off_ratio: 1.6, min_sta_mg: 0.8 }, 'default'],
-    ['Robusto (casa rumorosa)', { sta_s: 1, lta_s: 60, on_ratio: 6, off_ratio: 2, min_sta_mg: 2 }, 'solo segnali netti'],
-    ['Telesismi', { sta_s: 3, lta_s: 120, on_ratio: 3, off_ratio: 1.5, min_sta_mg: 0.5 }, 'onde lente, forti e lontane'],
-  ].map(([l, p, tip]) => h('button', { class: 'small', title: tip, disabled: !state.admin, onclick: async () => {
+    ['Consigliato', { sta_s: 1.5, lta_s: 60, on_ratio: 1.9, off_ratio: 1.3, min_sta_mg: 0.8 }, [1.5, 12], 'predefinito, tarato sul rumore dell\'MPU-6050: scatta da circa 4 mg'],
+    ['Classico', { sta_s: 0.6, lta_s: 30, on_ratio: 4, off_ratio: 1.6, min_sta_mg: 0.8 }, [1, 20], 'il predefinito fino alla versione 2.0: scatta da circa 7 mg'],
+    ['Robusto (casa rumorosa)', { sta_s: 1, lta_s: 60, on_ratio: 6, off_ratio: 2, min_sta_mg: 2 }, [1, 20], 'solo segnali netti'],
+    ['Telesismi', { sta_s: 3, lta_s: 120, on_ratio: 2.2, off_ratio: 1.4, min_sta_mg: 0.5 }, [0.3, 5], 'onde lente, forti e lontane'],
+  ].map(([l, p, [lo, hi], tip]) => h('button', { class: 'small', title: tip, disabled: !state.admin, onclick: async () => {
     const { patch } = await import('../lib.js');
-    const r = await patch('/api/config', { trigger: p }); state.cfg = r.config; location.reload();
+    const r = await patch('/api/config', { trigger: p, processing: { trigger_highpass_hz: lo, trigger_lowpass_hz: hi } }); state.cfg = r.config; location.reload();
   } }, l)));
   root.append(h('div', { class: 'grid g3' },
     h('div', { class: 'card span2' }, h('h2', {}, 'Parametri di rilevamento'), h('div', { class: 'note', style: { marginBottom: '12px' } },

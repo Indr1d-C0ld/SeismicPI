@@ -80,6 +80,15 @@ def _axis_map(cfg):
     return out
 
 
+def _rotation(cfg):
+    """Coseno e seno per riportare E/N al nord geografico, o None se il box è già allineato.
+
+    north_offset_deg dice di quanti gradi, in senso orario, l'asse N del box è ruotato rispetto al
+    nord: con 90 l'asse N punta a est, quindi il moto verso est è quello letto sull'asse N."""
+    a = math.radians(cfg["station"]["north_offset_deg"] % 360)
+    return (math.cos(a), math.sin(a)) if abs(math.sin(a / 2)) > 1e-4 else None
+
+
 class Acquisition:
     def __init__(self):
         self.cfg = config.load()
@@ -109,6 +118,8 @@ class Acquisition:
         self.acq_cpu = 0.0
         self.collectors: list = []
         self.last_event_id = None
+        self.last_minute = None
+        self.static = None              # gravità e inclinazione misurate nell'ultimo minuto
         self.ring = collections.deque()
         self.block = None
         self._setup_processing(initial=True)
@@ -122,10 +133,15 @@ class Acquisition:
             self.clock = SampleClock(fs)
         p, t = c["processing"], c["trigger"]
         self.amap = _axis_map(c)
+        self.rot = _rotation(c)
         self.offsets = [c["sensor"]["offsets_g"][k] for k in "ENZ"]
         self.f_disp = [dsp.Biquad("hp", p["display_highpass_hz"], fs) for _ in range(3)]
         self.f_trig = [dsp.bandpass(p["trigger_highpass_hz"], p["trigger_lowpass_hz"], fs) for _ in range(3)]
         self.f_vel = [dsp.Velocity(fs, p["velocity_highpass_hz"]) for _ in range(3)]
+        # banda di misura di PGA e intensità: quella del segnale mostrato, tagliata sopra i 20 Hz, dove
+        # i terremoti hanno poca energia e il sensore metà del suo rumore
+        self.f_meas = [dsp.Biquad("lp", min(p["measure_lowpass_hz"], fs * 0.45), fs) for _ in range(3)]
+        self.noise = dsp.NoiseMeter(max(30.0, t["lta_s"]), fs)
         ch = t["channel"]
         n = 3 if ch == "any" else 1
         self.stalta = [dsp.StaLta(t["sta_s"], t["lta_s"], fs) for _ in range(n)]
@@ -155,7 +171,8 @@ class Acquisition:
         old = self.cfg
         self.cfg = cfg
         sensor_changed = old["sensor"] != cfg["sensor"]
-        if sensor_changed or old["processing"] != cfg["processing"] or old["trigger"] != cfg["trigger"]:
+        north_changed = old["station"]["north_offset_deg"] != cfg["station"]["north_offset_deg"]
+        if sensor_changed or north_changed or old["processing"] != cfg["processing"] or old["trigger"] != cfg["trigger"]:
             self._close_block()
             if self.state != "idle":
                 log.info("configurazione cambiata durante un evento: l'evento viene chiuso")
@@ -213,6 +230,15 @@ class Acquisition:
             self.ring.popleft()
 
     # ================================================================ elaborazione
+    def _orient(self, s) -> tuple[int, int, int]:
+        """Conteggi del chip → componenti E, N, Z della stazione (assi scambiati, poi ruotati al nord)."""
+        a = self.amap
+        e, n, z = (a[i][1] * s[a[i][0]] for i in range(3))
+        if self.rot:
+            c, d = self.rot
+            e, n = round(e * c + n * d), round(n * c - e * d)
+        return max(-32768, min(32767, e)), max(-32768, min(32767, n)), max(-32768, min(32767, z))
+
     def _process(self, samples, overflow, now):
         if overflow:
             self.counters["overflows"] += 1
@@ -231,7 +257,10 @@ class Acquisition:
         inv = 1.0 / lsb
         amap = self.amap
         off = self.offsets
-        fd, ft, fv = self.f_disp, self.f_trig, self.f_vel
+        (rc, rs), turned = self.rot or (1.0, 0.0), self.rot is not None
+        (ie, se), (in_, sn), (iz, sz) = amap
+        fd, ft, fv, fm = self.f_disp, self.f_trig, self.f_vel, self.f_meas
+        noise = self.noise
         st = self.stalta
         chan = self.trig["channel"]
         min_sta2 = self.trig["min_sta_mg"] ** 2
@@ -246,8 +275,7 @@ class Acquisition:
         blk = self.block
 
         if not self.primed:
-            raw0 = samples[0]
-            g0 = [amap[i][1] * raw0[amap[i][0]] * inv for i in range(3)]
+            g0 = [v * inv for v in self._orient(samples[0])]
             for i in range(3):
                 fd[i].prime(g0[i])
                 ft[i].prime(g0[i])
@@ -255,9 +283,11 @@ class Acquisition:
 
         for k, s in enumerate(samples):
             t = t0 + k * period
-            e = amap[0][1] * s[amap[0][0]]
-            n = amap[1][1] * s[amap[1][0]]
-            z = amap[2][1] * s[amap[2][0]]
+            e, n, z = se * s[ie], sn * s[in_], sz * s[iz]       # come _orient, ma qui conta la velocità
+            if turned:
+                e, n = round(e * rc + n * rs), round(n * rc - e * rs)
+            if not (-32768 <= e <= 32767 and -32768 <= n <= 32767 and z <= 32767):     # sensore a fondo scala
+                e, n, z = (max(-32768, min(32767, v)) for v in (e, n, z))
             blk[3].extend((e, n, z))
             g = (e * inv, n * inv, z * inv)
             de = fd[0](g[0]) * 1000.0
@@ -268,6 +298,7 @@ class Acquisition:
             tn = ft[1](g[1]) * 1000.0
             tz = ft[2](g[2]) * 1000.0
             ve, vn, vz = fv[0](de / 1000.0), fv[1](dn / 1000.0), fv[2](dz / 1000.0)
+            me, mn, mz = fm[0](de), fm[1](dn), fm[2](dz)
             # funzione caratteristica (energia, mg²) e STA/LTA
             if chan == "any":
                 r0, r1, r2 = st[0](te * te), st[1](tn * tn), st[2](tz * tz)
@@ -322,7 +353,9 @@ class Acquisition:
                         self._trigger(t, "stalta")
                     elif pga_thr > 0 and dv >= pga_thr and st[0].ready:
                         self._trigger(t, "pga")
-            if self.state != "idle":
+            if self.state == "idle":
+                noise(me, mn, mz, ve, vn, vz)
+            else:
                 acc = self.acc
                 if self.manual_until is not None:
                     active = t < self.manual_until
@@ -334,7 +367,8 @@ class Acquisition:
                 elif self.state == "post" and active and self.manual_until is None and ratio >= on:
                     self.state = "active"        # nuovo impulso entro il post-evento: stesso evento
                     acc.t_detrigger = None
-                acc.add((de, dn, dz), (ve, vn, vz), dv, ratio, self.state == "active")
+                acc.add((me, mn, mz), (ve, vn, vz), math.sqrt(me * me + mn * mn + mz * mz), ratio,
+                        self.state == "active", dv)
                 if self.state == "post" and t >= acc.t_detrigger + self.trig["post_event_s"]:
                     self._finalize(t)
                 elif t - acc.t_trigger > self.trig["max_duration_s"]:
@@ -357,9 +391,7 @@ class Acquisition:
         for s in self.stalta:
             s.frozen = self.trig["freeze_lta"]
         self.state = "active"
-        lm = getattr(self, "last_minute", None) or {}
-        noise = tuple(lm.get(k) or 3.0 for k in ("rms_e", "rms_n", "rms_z"))
-        self.acc = EventAccumulator(t, reason, self.fs_nom, noise)
+        self.acc = EventAccumulator(t, reason, self.fs_nom, self.noise.acc, self.noise.vel)
         self.manual_until = t + hold if hold else None
         self.counters["triggers"] += 1
         info = {"t": "event", "phase": "start", "t_trigger": t, "reason": reason,
@@ -427,6 +459,9 @@ class Acquisition:
                None if self.temp is None else round(self.temp, 2), round(self.clock.fs, 4),
                self.m_counters["gaps"], self.m_counters["overflows"], self.m_counters["i2c_errors"],
                round(self.m_ratio, 2))
+        # gravità vera (offset compresi): l'inclinazione non deve sparire dietro la calibrazione
+        g = [v / n + self.offsets[i] for i, v in enumerate(self.m_sum)]
+        self.static = {"g": round(math.sqrt(sum(v * v for v in g)), 4), "tilt_deg": round(dsp.tilt_deg(*g), 2)}
         self.last_minute = {"t": self.minute * 60, "rms_e": rms[0], "rms_n": rms[1], "rms_z": rms[2],
                             "rms_v": rms[3], "peak_v": round(self.m_peak, 3)}
         # le statistiche si accumulano e vanno nel DB a gruppi: meno scritture sulla SD
@@ -438,8 +473,7 @@ class Acquisition:
     def _flush_stats(self):
         rows, self.stats_pending = self.stats_pending, []
         if rows:
-            self._db(lambda con: con.executemany(
-                "INSERT OR REPLACE INTO stats_minute VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows))
+            self._db(_store_minutes, rows)
 
     def _setup_raw(self):
         if self.raw:
@@ -497,6 +531,8 @@ class Acquisition:
             others = [i for i in range(3) if i != zi]
             proposal = {"Z": ("+" if means[zi] > 0 else "-") + "xyz"[zi],
                         "E": "+" + "xyz"[others[0]], "N": "+" + "xyz"[others[1]]}
+            if not config.right_handed(proposal):       # altrimenti est e ovest risultano specchiati
+                proposal["E"], proposal["N"] = proposal["N"], proposal["E"]
             return {"ok": True, "chip_axes_g": [round(m, 4) for m in means], "proposal": proposal}
         if cmd == "selftest":
             if not self.sensor_ok:
@@ -530,9 +566,12 @@ class Acquisition:
     def status(self) -> dict:
         ev = None
         if self.acc:
-            ev = {"t_trigger": self.acc.t_trigger, "reason": self.acc.reason, "pga": round(self.acc.pga_v, 2),
+            ev = {"t_trigger": self.acc.t_trigger, "reason": self.acc.reason, "pga": round(self.acc.pga_now(), 2),
                   "peak_ratio": round(self.acc.peak_ratio, 2), "state": self.state}
         warm = self.stalta[0]
+        static = self.static or {}
+        # rumore nella banda di trigger: la LTA, che durante un evento resta ferma al valore di prima
+        lta = max(s.lta for s in self.stalta)
         return {
             "version": VERSION, "driver": self.cfg["sensor"]["driver"], "sensor_ok": self.sensor_ok,
             "sensor_error": self.sensor_error, "sensor": self.sensor_info, "paused": self.paused,
@@ -544,7 +583,9 @@ class Acquisition:
             "off_ratio": self.trig["off_ratio"],
             "counters": dict(self.counters), "event": ev, "last_event_id": self.last_event_id,
             "clock_synced": self.clock_synced, "uptime": round(time.time() - self.started),
-            "acq_cpu": self.acq_cpu, "minute": getattr(self, "last_minute", None),
+            "acq_cpu": self.acq_cpu, "minute": self.last_minute,
+            "noise_band_mg": round(math.sqrt(lta), 3) if warm.ready and lta > 0 else None,
+            "gravity_g": static.get("g"), "tilt_deg": static.get("tilt_deg"),
         }
 
     # ================================================================ ciclo principale
@@ -689,6 +730,11 @@ class Acquisition:
             db.log(self.con, "warning", "archivio", f"spazio scarso: eliminato il giorno raw {d}")
         if removed:
             log.info("pulizia archivio: %s", removed)
+
+
+def _store_minutes(con, rows):
+    with db.transaction(con):
+        con.executemany("INSERT OR REPLACE INTO stats_minute VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
 
 class _Collector:

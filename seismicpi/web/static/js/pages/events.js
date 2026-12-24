@@ -57,7 +57,7 @@ export default async function (root) {
         h('td', {}, labelName(e.label)), h('td', { class: 'num' }, fmtAcc(e.pga, false)), h('td', { class: 'num' }, num(e.pgv, 3)),
         h('td', {}, mmiBadge(e.mmi)), h('td', { class: 'num' }, num(e.duration, 1) + ' s'), h('td', { class: 'num' }, e.dom_freq ? num(e.dom_freq, 1) + ' Hz' : '–'),
         h('td', { class: 'num' }, num(e.peak_ratio, 1)),
-        h('td', {}, e.catalog_id ? h('span', { title: e.cat_place }, `M${num(e.cat_mag, 1)} · ${num(e.cat_dist, 0)} km`) : ''), h('td', {}, star));
+        h('td', {}, e.catalog_id ? h('span', { title: e.cat_place }, `M${num(e.cat_mag, 1)}${e.cat_dist != null ? ` · ${num(e.cat_dist, 0)} km` : ''}`) : ''), h('td', {}, star));
     });
     tableEl.replaceChildren(r.items.length ? h('table', {}, h('thead', {}, head), h('tbody', {}, rows)) : h('div', { class: 'empty' }, 'Nessun evento con questi filtri.'));
     const pages = Math.max(1, Math.ceil(r.total / f.limit)), page = Math.floor(f.offset / f.limit) + 1;

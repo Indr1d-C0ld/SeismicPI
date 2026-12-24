@@ -110,6 +110,48 @@ class StaLta:
         return self.sta / self.lta if self.lta > 1e-12 else 0.0
 
 
+class NoiseMeter:
+    """Rumore di fondo RMS per asse, in accelerazione (mg) e velocità (cm/s), nella banda di misura.
+
+    Si aggiorna solo a riposo: durante un evento il chiamante smette di passargli campioni, così
+    il valore resta quello di prima della scossa e serve a correggere PGA, PGV ed energia."""
+
+    __slots__ = ("k", "n", "n_avg", "sq")
+
+    def __init__(self, avg_s: float, fs: float):
+        self.n_avg = max(1, int(avg_s * fs))
+        self.k = 1.0 / self.n_avg
+        self.n = 0
+        self.sq = [0.0] * 6
+
+    def __call__(self, ae, an, az, ve, vn, vz) -> None:
+        if self.n < self.n_avg:                 # all'inizio media semplice, poi esponenziale
+            self.n += 1
+            k = 1.0 / self.n
+        else:
+            k = self.k
+        q = self.sq
+        q[0] += (ae * ae - q[0]) * k
+        q[1] += (an * an - q[1]) * k
+        q[2] += (az * az - q[2]) * k
+        q[3] += (ve * ve - q[3]) * k
+        q[4] += (vn * vn - q[4]) * k
+        q[5] += (vz * vz - q[5]) * k
+
+    @property
+    def acc(self) -> tuple[float, float, float]:
+        return tuple(math.sqrt(v) for v in self.sq[:3])
+
+    @property
+    def vel(self) -> tuple[float, float, float]:
+        return tuple(math.sqrt(v) for v in self.sq[3:])
+
+
+def tilt_deg(e: float, n: float, z: float) -> float:
+    """Inclinazione dell'asse Z del sensore rispetto alla verticale, dalla gravità misurata (g)."""
+    return math.degrees(math.atan2(math.hypot(e, n), abs(z)))
+
+
 # ------------------------------------------------------------------ intensità macrosismica
 
 def mmi_from_pga(pga_gal: float) -> float:

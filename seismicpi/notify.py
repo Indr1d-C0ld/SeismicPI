@@ -17,11 +17,17 @@ import time
 
 import aiohttp
 
-from . import analysis, db, dsp, netmgr, pngplot, storage, sysinfo
+from . import analysis, db, dsp, netmgr, pngplot, sensitivity, storage, sysinfo
 
 log = logging.getLogger("seismicpi.notify")
 
 TG_API = "https://api.telegram.org/bot{token}/{method}"
+
+HEALTH_TEXT = {
+    "deaf": f"Da {sensitivity.DEAF_DAYS} giorni nessuna vibrazione supera il rumore del sensore, nemmeno un passo o una "
+            "porta. Batti un colpo vicino al box: se sul rullo non si vede, il sensore non è fissato bene al pavimento.",
+    "flat": "Il segnale è quasi nullo, sotto il rumore proprio del sensore: probabile guasto o lettura bloccata.",
+}
 
 
 def esc(s) -> str:
@@ -239,10 +245,15 @@ class Notifier:
                  f"Sensore: {'✅ attivo' if st.get('sensor_ok') else '❌ ' + esc(st.get('sensor_error') or 'non disponibile')}",
                  f"Campionamento: {st.get('fs', '?')} Hz · stato trigger: {st.get('state', '?')}",
                  f"Rumore (1 min): {m.get('rms_v', '?')} mg RMS · STA/LTA {st.get('ratio', '?')}",
+                 f"Sensibilità: {sensitivity.summary_line(sensitivity.report(self.cfg, st))}",
                  f"Temperatura sensore: {st.get('temp', '?')} °C · CPU {sysinfo.cpu_temp() or '?'} °C",
                  f"Orologio: {'sincronizzato' if st.get('clock_synced') else 'NON sincronizzato'}",
                  f"Rete: {net.get('mode')} · disco {du['pct']}%",
                  f"Uptime acquisizione: {dt.timedelta(seconds=int(st.get('uptime', 0)))}"]
+        if (st.get("tilt_deg") or 0) > 5:
+            lines.append(f"📐 Sensore inclinato di {st['tilt_deg']:.0f}°: va messo in bolla")
+        if (self.app["health"] or {}).get("state") in HEALTH_TEXT:
+            lines.append("🔇 " + HEALTH_TEXT[self.app["health"]["state"]])
         if self.muted():
             lines.append(f"🔕 Allerte sospese fino alle {fmt_time(self.cfg['alerts']['muted_until'])}")
         return "\n".join(lines)
@@ -333,12 +344,16 @@ class Notifier:
         units = self.cfg["web"]["units"]
         cls = analysis.CLASSES.get(e["class"], e["class"])
         mmi = e["mmi"] or 1
-        lines = [f"{'🔴' if mmi >= 4 else '🟠' if mmi >= 3 else '🟡'} <b>{esc(cls)}</b> · evento #{e['id']}",
+        sure = f" · affidabilità {e['confidence'] * 100:.0f}%" if e.get("confidence") and e["class"] == "possibile_sisma" else ""
+        lines = [f"{'🔴' if mmi >= 4 else '🟠' if mmi >= 3 else '🟡'} <b>{esc(cls)}</b> · evento #{e['id']}{sure}",
                  f"🕒 {fmt_time(e['t_trigger'])}",
                  f"📈 PGA {fmt_acc(e['pga'], units)} (E {e['pga_e']:.1f} · N {e['pga_n']:.1f} · Z {e['pga_z']:.1f} mg)",
                  f"💨 PGV {e['pgv']:.3f} cm/s · durata {e['duration']:.1f} s"
                  + (f" · f dom. {e['dom_freq']:.1f} Hz" if e.get("dom_freq") else ""),
                  f"🏠 Intensità stimata: {dsp.mmi_roman(mmi)} ({mmi:.1f}) – {dsp.mmi_description(mmi)}"]
+        if e.get("snr"):
+            lines.append(f"🎚 Picco {e['snr']:.1f} volte il rumore ({e['noise_mg']:.1f} mg)"
+                         + (": segnale debole, valori indicativi" if e["snr"] < analysis.FLOOR_K * 1.5 else ""))
         if e.get("catalog_id"):
             c = self.con.execute("SELECT * FROM catalog WHERE id=?", (e["catalog_id"],)).fetchone()
             if c:
@@ -466,6 +481,19 @@ class Notifier:
             return
         if prev != active:
             self.dispatch("system", ("⚠️ " if active else "✅ ") + text)
+
+    def health_alert(self, health: dict):
+        """Avvisa quando la stazione diventa sorda o torna a sentire. Lo stato notificato si conserva
+        nel database: è una condizione che dura settimane e un riavvio non deve ripetere l'avviso."""
+        state = health["state"]
+        if state == "unknown" or not self.cfg["alerts"]["system"]["enabled"]:
+            return
+        prev = db.kv_get(self.con, "health_notified", "ok")
+        if state == prev:
+            return
+        db.kv_set(self.con, "health_notified", state)
+        self.dispatch("system", "🔇 <b>Stazione sorda?</b>\n" + HEALTH_TEXT[state] if state != "ok" else
+                      "✅ La stazione sente di nuovo le vibrazioni della casa")
 
     def _channels(self):
         a = self.cfg["alerts"]

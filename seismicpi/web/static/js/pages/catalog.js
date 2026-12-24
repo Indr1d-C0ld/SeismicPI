@@ -9,7 +9,17 @@ export default async function (root) {
   const tbl = h('div', { class: 'table-wrap', style: { maxHeight: '520px' } });
   const statusEl = h('div', { class: 'muted' });
   const scatter = new Chart({ height: 260, x: { log: true, label: 'km', tipFmt: (v) => num(v, 0) + ' km' }, y: { label: 'magnitudo', min: 0 },
-    series: [{ name: 'non rilevati', color: cssVar('--faint'), type: 'points' }, { name: 'rilevati da SeismicPi', color: cssVar('--bad'), type: 'points', r: 4 }] });
+    series: [{ name: 'non rilevati', color: cssVar('--faint'), type: 'points' }, { name: 'rilevati da SeismicPi', color: cssVar('--bad'), type: 'points', r: 4 },
+      { name: 'magnitudo minima percepibile (stima)', color: cssVar('--accent') }] });
+  // soglia della stazione alle distanze dei terremoti in elenco, interpolata fra quelle date dal server
+  const minMag = (km) => {
+    const t = state.status?.sensitivity?.min_mag || [];
+    for (let i = 1; i < t.length; i++) {
+      const [d0, m0] = t[i - 1], [d1, m1] = t[i];
+      if (km >= d0 && km <= d1 && m0 != null && m1 != null) return m0 + (m1 - m0) * Math.log(km / d0) / Math.log(d1 / d0);
+    }
+    return null;
+  };
   async function load() {
     const r = await get(`/api/catalog?from=${Date.now() / 1000 - opt.days * 86400}&min_mag=${opt.minMag}&max_dist=${opt.maxDist}`);
     const s = r.status;
@@ -17,7 +27,7 @@ export default async function (root) {
     const items = r.items;
     const markers = items.map((c) => ({ lat: c.lat, lon: c.lon, size: 6 + c.mag * 3, color: c.local_event ? '#ef4444' : c.mag >= 5 ? '#f97316' : '#eab308',
       title: `M${num(c.mag, 1)} ${c.place}`, onclick: c.local_event ? () => { location.hash = `#/evento/${c.local_event}`; } : null }));
-    if (st.latitude != null) markers.push({ lat: st.latitude, lon: st.longitude, color: '#2563eb', square: true, size: 14, title: 'SeismicPi' });
+    if (st.latitude != null) markers.push({ lat: st.latitude, lon: st.longitude, color: '#2563eb', square: true, size: 14, title: st.approximate ? 'zona di SeismicPi (posizione approssimata)' : 'SeismicPi' });
     map.setMarkers(markers);
     if (st.latitude != null) map.setCircles([{ lat: st.latitude, lon: st.longitude, km: opt.maxDist, color: '#60a5fa' }]);
     tbl.replaceChildren(items.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Ora origine', 'M', 'Zona', 'Prof.', 'Distanza', 'Arrivo P', 'Fonte', 'SeismicPi'].map((x) => h('th', {}, x)))),
@@ -28,12 +38,16 @@ export default async function (root) {
         h('td', {}, c.source.toUpperCase()),
         h('td', {}, c.local_event ? h('a', { class: 'badge c-sisma_confermato', href: `#/evento/${c.local_event}` }, `#${c.local_event}`) : h('span', { class: 'faint' }, '–'))))))
       : h('div', { class: 'empty' }, 'Nessun terremoto con questi filtri.'));
-    const pts = items.filter((c) => c.dist_km != null).sort((a, b) => a.dist_km - b.dist_km);
-    scatter.setData(pts.map((c) => Math.max(1, c.dist_km)), [pts.map((c) => (c.local_event ? null : c.mag)), pts.map((c) => (c.local_event ? c.mag : null))]);
+    // punti del catalogo e distanze di riferimento della soglia sullo stesso asse
+    const pts = [...items.filter((c) => c.dist_km != null).map((c) => ({ km: Math.max(1, c.dist_km), mag: c.mag, hit: !!c.local_event })),
+      ...(state.status?.sensitivity?.min_mag || []).map(([km]) => ({ km, mag: null }))].sort((a, b) => a.km - b.km);
+    scatter.o.x.min = Math.min(10, ...pts.map((p) => p.km)); scatter.o.x.max = Math.max(200, ...pts.map((p) => p.km));
+    scatter.setData(pts.map((p) => p.km), [pts.map((p) => (p.hit ? null : p.mag)), pts.map((p) => (p.hit ? p.mag : null)), pts.map((p) => minMag(p.km))]);
   }
   const minIn = h('input', { type: 'number', step: 0.5, value: opt.minMag, style: { width: '70px' }, onchange: () => { opt.minMag = +minIn.value; load(); } });
   const distIn = h('input', { type: 'number', step: 50, value: opt.maxDist, style: { width: '90px' }, onchange: () => { opt.maxDist = +distIn.value; load(); } });
   root.append(h('div', { class: 'stack' },
+    st.approximate && st.latitude != null ? h('div', { class: 'note' }, 'Vista pubblica: la posizione della stazione è arrotondata a circa 10 km, quindi distanze e arrivi teorici sono approssimati.') : null,
     st.latitude == null ? h('div', { class: 'note warn' }, 'Posizione della stazione non impostata: distanze, arrivi teorici e associazione automatica non sono disponibili. Impostala in ', h('a', { href: '#/stazione' }, 'Stazione e posizione'), '.') : null,
     h('div', { class: 'card' }, h('div', { class: 'row' },
       seg([[1, '24 h'], [7, '7 giorni'], [30, '30 giorni'], [90, '90 giorni'], [365, '1 anno']], opt.days, (v) => { opt.days = v; load(); }),

@@ -3,6 +3,7 @@ coda notifiche, sessioni, registro di sistema.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -21,7 +22,7 @@ CREATE TABLE IF NOT EXISTS events (
     duration REAL,                    -- durata sopra soglia (s)
     trigger_reason TEXT,              -- stalta | pga | manuale | test
     peak_ratio REAL,
-    pga_e REAL, pga_n REAL, pga_z REAL, pga REAL,   -- mg, picco del modulo 3D
+    pga_e REAL, pga_n REAL, pga_z REAL, pga REAL,   -- mg, picco del modulo 3D, tolto il rumore
     pgv_e REAL, pgv_n REAL, pgv_z REAL, pgv REAL,   -- cm/s
     pgd REAL,                                        -- cm
     arias REAL,                       -- intensità di Arias (m/s)
@@ -96,6 +97,8 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 MIGRATIONS = {   # colonne aggiunte dopo la prima versione: (tabella, colonna, tipo)
     ("sys_stats", "cpu_freq", "INTEGER"), ("sys_stats", "sd_write_kb", "REAL"), ("sys_stats", "net_rx_kb", "REAL"),
     ("sys_stats", "net_tx_kb", "REAL"), ("sys_stats", "undervoltage", "INTEGER"), ("sys_stats", "mem_avail_mb", "REAL"),
+    # 2.1: pga, pgv e mmi sono al netto del rumore; qui restano il picco grezzo, il rumore e il loro rapporto
+    ("events", "pga_raw", "REAL"), ("events", "noise_mg", "REAL"), ("events", "snr", "REAL"),
 }
 
 
@@ -112,6 +115,19 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
         if col not in cols:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     return con
+
+
+@contextlib.contextmanager
+def transaction(con):
+    """Raggruppa più scritture in una sola transazione. Senza, SQLite ne apre una per riga e ogni
+    riga riscrive intere pagine da 4 KB: sulle statistiche al minuto sono 6 volte i byte sulla SD."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield con
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    con.execute("COMMIT")
 
 
 def rows(cur) -> list[dict]:
@@ -136,7 +152,7 @@ def kv_set(con, k, v):
 EVENT_FIELDS = ("t_trigger", "t_start", "t_end", "duration", "trigger_reason", "peak_ratio",
                 "pga_e", "pga_n", "pga_z", "pga", "pgv_e", "pgv_n", "pgv_z", "pgv", "pgd",
                 "arias", "cav", "dom_freq", "dom_axis", "hv_ratio", "mmi", "class", "confidence",
-                "temp_c", "clock_synced", "fs", "samples", "extra")
+                "temp_c", "clock_synced", "fs", "samples", "pga_raw", "noise_mg", "snr", "extra")
 
 
 def insert_event(con, ev: dict) -> int:

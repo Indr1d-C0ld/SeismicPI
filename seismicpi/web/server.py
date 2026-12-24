@@ -25,9 +25,10 @@ import time
 import aiohttp
 from aiohttp import web
 
-from .. import VERSION, analysis, catalogs, config, db, dsp, ipc, miniseed, netmgr, storage, sysinfo
+from .. import VERSION, analysis, catalogs, config, db, dsp, ipc, miniseed, netmgr, sensitivity, storage, sysinfo
 from ..led import PATTERN_NAMES, LedController
 from ..notify import Notifier
+from . import public
 
 log = logging.getLogger("seismicpi.web")
 
@@ -87,9 +88,11 @@ async def auth_mw(request, handler):
     request["admin"] = logged
     if logged:
         return await handler(request)
-    if cfg["web"]["public_readonly"] and request.method == "GET":
+    if not cfg["web"]["public_readonly"]:
+        return err("accesso richiesto", 401)
+    if public.allowed(request):
         return await handler(request)
-    return err("accesso richiesto", 401)
+    return err("serve l'accesso amministratore", 403)
 
 
 @web.middleware
@@ -100,6 +103,11 @@ async def cache_mw(request, handler):
     if request.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+def visitor(request) -> bool:
+    """Chi guarda senza accesso: riceve la vista pubblica (vedi public.py)."""
+    return not request.get("admin")
 
 
 def admin(fn):
@@ -229,7 +237,7 @@ async def status(request):
     t_day = time.time() - 86400
     c = app["db"].execute("SELECT COUNT(*), MAX(pga) FROM events WHERE t_trigger > ?", (t_day,)).fetchone()
     last = app["db"].execute("SELECT * FROM events ORDER BY t_trigger DESC LIMIT 1").fetchone()
-    return J({
+    st = {
         "now": time.time(), "version": VERSION, "admin": bool(request.get("admin")),
         "acq": app["acq_status"], "acq_connected": app["acq"].connected.is_set(),
         "system": system_summary(app), "network": netmgr.read_status(),
@@ -238,12 +246,15 @@ async def status(request):
                    "telegram_bot": (n.tg_bot or {}).get("username")},
         "catalog": app["catalog_status"], "led": app["led"].status(),
         "events_24h": c[0], "max_pga_24h": c[1], "last_event": dict(last) if last else None,
-    })
+        "sensitivity": sensitivity.report(app["cfg"], app["acq_status"]), "health": app["health"],
+    }
+    return J(public.status_view(st) if visitor(request) else st)
 
 
 @routes.get("/api/config")
 async def get_config(request):
-    return J(config.redacted(request.app["cfg"]))
+    cfg = request.app["cfg"]
+    return J(public.config_view(cfg) if visitor(request) else config.redacted(cfg))
 
 
 @routes.patch("/api/config")
@@ -270,7 +281,7 @@ async def meta(request):
 EVENT_SORT = {"t_trigger", "pga", "pgv", "mmi", "duration", "dom_freq", "peak_ratio", "id", "class"}
 
 
-def _event_filters(q):
+def _event_filters(q, private=True):
     where, args = [], []
     if q.get("from"):
         where.append("t_trigger >= ?"); args.append(float(q["from"]))
@@ -293,15 +304,15 @@ def _event_filters(q):
     if q.get("confirmed") == "1":
         where.append("catalog_id IS NOT NULL")
     if q.get("q"):
-        where.append("(notes LIKE ? OR label LIKE ? OR CAST(id AS TEXT) = ?)")
-        args += [f"%{q['q']}%", f"%{q['q']}%", q["q"]]
+        where.append(f"({'notes LIKE ? OR ' if private else ''}label LIKE ? OR CAST(id AS TEXT) = ?)")
+        args += [f"%{q['q']}%"] * (2 if private else 1) + [q["q"]]
     return (" WHERE " + " AND ".join(where)) if where else "", args
 
 
 @routes.get("/api/events")
 async def events_list(request):
     q = request.query
-    w, args = _event_filters(q)
+    w, args = _event_filters(q, not visitor(request))
     sort = q.get("sort", "t_trigger")
     sort = sort if sort in EVENT_SORT else "t_trigger"
     order = "ASC" if q.get("order") == "asc" else "DESC"
@@ -313,7 +324,14 @@ async def events_list(request):
         f"SELECT e.*, c.mag AS cat_mag, c.place AS cat_place, c.dist_km AS cat_dist, c.source AS cat_source "
         f"FROM (SELECT * FROM events{w}) e LEFT JOIN catalog c ON c.id = e.catalog_id "
         f"ORDER BY {sort} {order} LIMIT ? OFFSET ?", args + [limit, offset]))
+    if visitor(request):
+        rows = [public.event_view(r) for r in rows]
     return J({"total": total, "items": rows})
+
+
+def _cat(request, row) -> dict:
+    """Riga di catalogo per chi la chiede: ai visitatori con le distanze dalla posizione approssimata."""
+    return public.catalog_view(dict(row), request.app["cfg"]) if visitor(request) else dict(row)
 
 
 def _event_or_404(request):
@@ -332,9 +350,12 @@ async def event_get(request):
     con = request.app["db"]
     if e["catalog_id"]:
         c = con.execute("SELECT * FROM catalog WHERE id=?", (e["catalog_id"],)).fetchone()
-        e["catalog"] = dict(c) if c else None
+        e["catalog"] = _cat(request, c) if c else None
+        if c and e["catalog"]["dist_km"] is not None:
+            k = e["catalog"]
+            k["expected_pga"] = round(sensitivity.expected_pga_mg(k["mag"], k["dist_km"], k["depth_km"]), 3)
     # candidati di catalogo nella finestra (per l'associazione manuale)
-    e["candidates"] = db.rows(con.execute(
+    e["candidates"] = [] if visitor(request) else db.rows(con.execute(
         "SELECT * FROM catalog WHERE t_origin BETWEEN ? AND ? ORDER BY mag DESC LIMIT 20",
         (e["t_trigger"] - 1500, e["t_trigger"] + 60)))
     prev = con.execute("SELECT id FROM events WHERE t_trigger < ? ORDER BY t_trigger DESC LIMIT 1", (e["t_trigger"],)).fetchone()
@@ -343,7 +364,7 @@ async def event_get(request):
     e["class_desc"] = analysis.CLASSES.get(e["class"], e["class"])
     e["mmi_roman"] = dsp.mmi_roman(e["mmi"] or 1)
     e["mmi_desc"] = dsp.mmi_description(e["mmi"] or 1)
-    return J(e)
+    return J(public.event_view(e) if visitor(request) else e)
 
 
 @routes.patch("/api/events/{id:\\d+}")
@@ -472,10 +493,10 @@ async def _export(request, blocks, t1, t2, fmt, name, meta=None):
         ctype = "text/csv"
     elif fmt == "json":
         data = await loop.run_in_executor(None, _series_json, blocks, t1, t2, None)
-        data["station"] = st
+        data["station"] = public.config_view(cfg)["station"] if visitor(request) else st
         data["units"] = "mg"
         if meta:
-            data["event"] = meta
+            data["event"] = public.event_view(meta) if visitor(request) else meta
         body = json.dumps(data, default=str).encode()
         ctype = "application/json"
     else:
@@ -532,10 +553,12 @@ async def export_raw(request):
 
 @routes.get("/api/export/events.csv")
 async def export_events(request):
-    w, args = _event_filters(request.query)
+    w, args = _event_filters(request.query, not visitor(request))
     rows = db.rows(request.app["db"].execute(f"SELECT * FROM events{w} ORDER BY t_trigger", args))
     out = io.StringIO()
     cols = ["id", "time_utc"] + [c for c in db.EVENT_FIELDS if c != "extra"] + ["label", "notes", "starred", "catalog_id"]
+    if visitor(request):
+        cols.remove("notes")
     wr = csv.writer(out)
     wr.writerow(cols)
     for r in rows:
@@ -576,15 +599,24 @@ async def heli_marks(request):
     con = request.app["db"]
     ev = db.rows(con.execute("SELECT id, t_trigger, t_end, class, pga, mmi, label FROM events "
                              "WHERE t_trigger BETWEEN ? AND ?", (t1, t2)))
-    cat = db.rows(con.execute("SELECT id, t_origin, t_p, t_s, mag, place, dist_km, local_event FROM catalog "
-                              "WHERE t_p BETWEEN ? AND ? ORDER BY mag DESC LIMIT 500", (t1, t2)))
-    # sul rullo solo i terremoti che un MEMS può plausibilmente vedere (o già associati):
-    # M ≥ 2 a 10 km, M ≥ 4 a 100 km, M ≥ 6 a 1000 km
-    cat = [c for c in cat if c["local_event"] or catalogs.detectable(c["mag"], c["dist_km"], margin=0)][:100]
+    cat = [_cat(request, c) for c in con.execute(
+        "SELECT id, t_origin, t_p, t_s, lat, lon, depth_km, mag, place, dist_km, local_event FROM catalog "
+        "WHERE t_origin BETWEEN ? AND ? ORDER BY mag DESC", (t1 - 1200, t2))]
+    # sul rullo solo i terremoti già associati o che la stazione può plausibilmente sentire: scuotimento
+    # atteso che arriva alla soglia attuale con due deviazioni di margine (un fattore 5)
+    thr = _threshold(request.app)
+    cat = [c for c in cat if c["t_p"] is not None and t1 <= c["t_p"] <= t2 and (
+        c["local_event"] or sensitivity.detectable(c["mag"], c["dist_km"], c["depth_km"], thr, sigmas=2))][:100]
     return J({"events": ev, "catalog": cat})
 
 
 # ======================================================================== statistiche
+
+def _threshold(app) -> float:
+    """PGA (mg) che oggi fa scattare il trigger; un valore tipico finché il rumore non è misurato."""
+    rep = sensitivity.report(app["cfg"], app["acq_status"])
+    return rep["threshold_mg"] if rep else 4.0
+
 
 def _ro(app, fn, *a):
     return asyncio.get_running_loop().run_in_executor(app["ro_pool"], lambda: fn(app["ro_con"](), *a))
@@ -668,10 +700,14 @@ async def stats_events(request):
                            "ORDER BY t_trigger DESC LIMIT 2000", (t1,)).fetchall()
         top = db.rows(con.execute("SELECT id, t_trigger, class, pga, mmi, label FROM events WHERE t_trigger > ? "
                                   "ORDER BY pga DESC LIMIT 10", (t1,)))
-        cat = con.execute("SELECT COUNT(*), SUM(local_event IS NOT NULL) FROM catalog WHERE t_origin > ? AND dist_km <= ?",
-                          (t1, request.app["cfg"]["catalogs"]["radius_km"])).fetchone()
-        catm = db.rows(con.execute("SELECT mag, dist_km, local_event IS NOT NULL AS seen FROM catalog "
-                                   "WHERE t_origin > ? AND dist_km IS NOT NULL", (t1,)))
+        thr = _threshold(request.app)
+        near = [c for c in (_cat(request, r) for r in con.execute(
+            "SELECT t_origin, lat, lon, depth_km, mag, place, dist_km, local_event FROM catalog "
+            "WHERE t_origin > ? AND dist_km IS NOT NULL", (t1,)))
+            if c["dist_km"] is not None and c["dist_km"] <= request.app["cfg"]["catalogs"]["radius_km"]]
+        for c in near:
+            c["expected_pga"] = sensitivity.expected_pga_mg(c["mag"], c["dist_km"], c["depth_km"])
+        best = max(near, key=lambda c: c["expected_pga"], default=None)
         # istogramma logaritmico della PGA e curva cumulativa
         bins = [0.5 * 10 ** (i / 4) for i in range(17)]
         hist = [0] * (len(bins) - 1)
@@ -686,18 +722,25 @@ async def stats_events(request):
                 "by_class": [list(r) for r in by_class], "by_label": [list(r) for r in by_label],
                 "pga_bins": bins, "pga_hist": hist, "pga_cumul": cumul, "mmi": [list(r) for r in mmis],
                 "freq": [list(r) for r in freq], "top": top,
-                "catalog_near": cat[0] or 0, "catalog_seen": cat[1] or 0, "catalog_points": catm,
+                "catalog_near": len(near), "catalog_seen": sum(c["local_event"] is not None for c in near),
+                "catalog_expected": sum(c["expected_pga"] >= thr for c in near), "threshold_mg": round(thr, 2),
+                "catalog_best": {k: best[k] for k in ("t_origin", "mag", "place", "dist_km", "expected_pga")} if best else None,
                 "total": len(pgas)}
     return J(await _ro(request.app, run))
 
 
 def sd_writes_estimate(cfg) -> dict:
-    """Stima dei byte scritti ogni giorno sulla SD dal sismografo (escluso il sistema operativo)."""
+    """Stima dei byte scritti ogni giorno sulla SD dal sismografo (escluso il sistema operativo).
+
+    Il filesystem scrive a pagine da 4 KB: un pezzetto di rullo da 2,4 KB per canale ne tocca in media
+    una e mezza, e il file del giorno nuovo si crea già intero."""
     fs = cfg["sensor"]["sample_rate"]
     st = cfg["storage"]
     raw = int(fs * 6 * 86400 * 1.027) if st["raw_mode"] == "sd" else 0
-    heli = int(86400 / storage.SLOT_S * 16)                       # contenuto effettivo del rullo
-    stats = int(1440 * 200 + 1440 * 120)                           # righe statistiche + sistema (WAL incluso)
+    day = int(86400 / storage.SLOT_S * 16)
+    heli = day + int(day + 86400 / st["heli_flush_s"] * 4 * 4096)
+    # misurato: 1,1 MB al giorno per tabella (WAL compreso) a gruppi di 10 righe, 6,5 riga per riga
+    stats = int(2 * 1440 * (400 + 4100 / st["stats_batch_minutes"]))
     return {"raw": raw, "helicorder": heli, "stats": stats, "events": "dipende dal numero di eventi",
             "total": raw + heli + stats}
 
@@ -711,13 +754,16 @@ async def stats_storage(request):
         raw_days = [{"day": d, "bytes": raw.day_size(d)} for d in raw.days()] if raw else []
         heli = storage.dir_size(app["heli"].base)
         ev = app["events"].total_size()
+        row = app["ro_con"]().execute("SELECT SUM(sd_write_kb), COUNT(sd_write_kb) FROM sys_stats WHERE t > ?",
+                                      (time.time() - 86400,)).fetchone()
+        measured = {"bytes": int((row[0] or 0) * 1024), "minutes": row[1]}
         dbs = sum(os.path.getsize(p) for p in (db.DB_PATH, db.DB_PATH + "-wal") if os.path.exists(p))
         return {"raw_days": raw_days, "raw_total": sum(d["bytes"] for d in raw_days), "heli": heli, "events": ev,
                 "db": dbs, "disk": storage.disk_usage(app["data_dir"]),
                 "raw_mode": app["cfg"]["storage"]["raw_mode"], "ram": storage.disk_usage("/dev/shm") if os.path.isdir("/dev/shm") else None,
                 "bytes_per_day": int(app["cfg"]["sensor"]["sample_rate"] * 6 * 86400 * 1.027),
-                "sd_writes_per_day": sd_writes_estimate(app["cfg"])}
-    return J(await asyncio.get_running_loop().run_in_executor(None, run))
+                "sd_writes_per_day": sd_writes_estimate(app["cfg"]), "sd_measured_24h": measured}
+    return J(await asyncio.get_running_loop().run_in_executor(app["ro_pool"], run))
 
 
 # ======================================================================== cataloghi
@@ -729,10 +775,14 @@ async def catalog_list(request):
     t2 = float(q.get("to", time.time() + 3600))
     min_mag = float(q.get("min_mag", 0))
     max_dist = float(q.get("max_dist", 1e9))
-    rows = db.rows(request.app["db"].execute(
-        "SELECT * FROM catalog WHERE t_origin BETWEEN ? AND ? AND mag >= ? AND (dist_km IS NULL OR dist_km <= ?) "
-        "ORDER BY t_origin DESC LIMIT 1000", (t1, t2, min_mag, max_dist)))
-    return J({"items": rows, "status": request.app["catalog_status"]})
+    # il filtro sulla distanza viene dopo _cat: sul valore esatto, un visitatore potrebbe ricavarla per tentativi
+    rows = [c for c in (_cat(request, r) for r in request.app["db"].execute(
+        "SELECT * FROM catalog WHERE t_origin BETWEEN ? AND ? AND mag >= ? ORDER BY t_origin DESC LIMIT 5000",
+        (t1, t2, min_mag))) if c["dist_km"] is None or c["dist_km"] <= max_dist][:1000]
+    st = request.app["catalog_status"]
+    if st and visitor(request):
+        st = {"t": st["t"], "fetched": st["fetched"], "errors": []}
+    return J({"items": rows, "status": st})
 
 
 @routes.post("/api/catalog/refresh")
@@ -754,10 +804,17 @@ async def _acq(request, cmd, timeout=30, **kw):
     return r
 
 
+MAX_TILT_DEG = 5.0
+
+
 @routes.post("/api/sensor/calibrate")
 @admin
 async def sensor_calibrate(request):
-    """Azzera gli offset: a riposo E e N devono valere 0 g, Z 1 g (sensore in bolla)."""
+    """Azzera gli offset: a riposo E e N devono valere 0 g, Z 1 g (sensore in bolla).
+
+    L'errore di zero di un MPU-6050 vale al massimo ±50 mg su X e Y, cioè 3°. Oltre MAX_TILT_DEG non è
+    un offset ma un sensore storto: azzerarlo nasconderebbe il problema (Z resterebbe obliquo e
+    mescolato con E e N), quindi si salva solo se richiesto espressamente con `force`."""
     body = await request.json() if request.can_read_body else {}
     secs = float(body.get("seconds", 10))
     cfg = request.app["cfg"]
@@ -767,16 +824,13 @@ async def sensor_calibrate(request):
         return err(r.get("error", "misura fallita"))
     m = r["mean_g"]          # valori orientati, prima della correzione degli offset
     new = {"E": round(m[0], 6), "N": round(m[1], 6), "Z": round(m[2] - 1.0, 6)}
-    tilt = dsp_tilt(m)
-    if body.get("apply", True):
+    tilt = round(dsp.tilt_deg(*m), 3)
+    tilted = tilt > MAX_TILT_DEG
+    apply = bool(body.get("apply", True)) and (not tilted or bool(body.get("force")))
+    if apply:
         await request.app["set_config"]({"sensor": {"offsets_g": new}})
-    return J({"ok": True, "mean_g": m, "std_mg": r["std_mg"], "offsets": new, "previous": old, "tilt_deg": tilt})
-
-
-def dsp_tilt(m):
-    import math
-    h = math.hypot(m[0], m[1])
-    return round(math.degrees(math.atan2(h, abs(m[2]))), 3)
+    return J({"ok": True, "applied": apply, "tilted": tilted, "max_tilt_deg": MAX_TILT_DEG, "mean_g": m,
+              "std_mg": r["std_mg"], "offsets": new, "previous": old, "tilt_deg": tilt})
 
 
 @routes.post("/api/sensor/noise")
@@ -1174,7 +1228,7 @@ async def system_restore(request):
         return err("file di backup non valido")
     keep_pw = request.app["cfg"]["web"]["password_hash"]
     try:
-        new = config.validate(config.deep_merge(config.DEFAULTS, cfg))
+        new = config.validate(config.deep_merge(config.DEFAULTS, config.upgrade(cfg)))
     except config.ConfigError as e:
         return err(f"configurazione non valida: {e}")
     if not new["web"]["password_hash"]:
@@ -1250,7 +1304,7 @@ class Hub:
         if not self.clients:
             return
         topic = topic or msg.get("t")
-        data = None
+        data = {}                               # testo già pronto per chi ha l'accesso e per i visitatori
         for ws, c in list(self.clients.items()):
             if topic not in c["subs"]:
                 continue
@@ -1258,9 +1312,12 @@ class Hub:
             if q.full():
                 c["dropped"] += 1
                 continue
-            if data is None:
-                data = json.dumps(msg, separators=(",", ":"), default=str)
-            q.put_nowait(data)
+            who = c["admin"]
+            if who not in data:
+                m = msg if who else public.ws_view(msg)
+                data[who] = json.dumps(m, separators=(",", ":"), default=str) if m else None
+            if data[who]:
+                q.put_nowait(data[who])
 
 
 @routes.get("/ws")
@@ -1269,7 +1326,7 @@ async def ws_handler(request):
     await ws.prepare(request)
     hub = request.app["hub"]
     client = {"subs": {"status", "event", "minute", "alert", "sensor", "catalog"},
-              "queue": asyncio.Queue(200), "dropped": 0}
+              "queue": asyncio.Queue(200), "dropped": 0, "admin": not visitor(request)}
     hub.clients[ws] = client
 
     async def sender():
@@ -1278,7 +1335,8 @@ async def ws_handler(request):
             await ws.send_str(data)
     task = asyncio.get_running_loop().create_task(sender())
     if request.app["acq_status"]:
-        await ws.send_str(json.dumps({"t": "status", **request.app["acq_status"]}, default=str))
+        first = {"t": "status", **request.app["acq_status"]}
+        await ws.send_str(json.dumps(first if client["admin"] else public.ws_view(first), default=str))
     try:
         async for m in ws:
             if m.type == aiohttp.WSMsgType.TEXT:
@@ -1380,19 +1438,21 @@ async def sys_loop(app):
                 rx = (nc[iface]["rx_bytes"] - prev_net[iface]["rx_bytes"]) / 1024
                 tx = (nc[iface]["tx_bytes"] - prev_net[iface]["tx_bytes"]) / 1024
             prev_net = nc
-            thr = sysinfo.throttled() or {}
+            thr = sysinfo.throttled()
             mem = sysinfo.meminfo()
             app["telemetry"] = {"t": time.time(), "sd_write_kb_min": sd_kb, "net_rx_kb_min": rx, "net_tx_kb_min": tx,
                                 "cpu_pct": app["cpu_last"], "cpu_temp": temp}
             pending.append((int(time.time()) // 60 * 60, app["cpu_last"], temp, sysinfo.loadavg()[0], mem["pct"],
                             du["pct"], sig, net.get("mode"), st.get("acq_cpu"), sysinfo.cpu_freq()["cur_mhz"],
-                            sd_kb, rx, tx, int(bool(thr.get("undervoltage_now"))), round(mem["available"] / 2**20, 1)))
+                            sd_kb, rx, tx, int(thr["undervoltage_now"]) if thr else None,   # NULL = non leggibile
+                            round(mem["available"] / 2**20, 1)))
             # come per le statistiche sismiche: scrittura a gruppi per risparmiare la SD
             if len(pending) >= app["cfg"]["storage"]["stats_batch_minutes"]:
-                app["db"].executemany(
-                    "INSERT OR REPLACE INTO sys_stats(t, cpu_pct, cpu_temp, load1, mem_pct, disk_pct, wifi_signal, net_mode,"
-                    " acq_cpu, cpu_freq, sd_write_kb, net_rx_kb, net_tx_kb, undervoltage, mem_avail_mb)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", pending)
+                with db.transaction(app["db"]) as con:
+                    con.executemany(
+                        "INSERT OR REPLACE INTO sys_stats(t, cpu_pct, cpu_temp, load1, mem_pct, disk_pct, wifi_signal, net_mode,"
+                        " acq_cpu, cpu_freq, sd_write_kb, net_rx_kb, net_tx_kb, undervoltage, mem_avail_mb)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", pending)
                 pending = []
             s = app["cfg"]["alerts"]["system"]
             if temp is not None:
@@ -1412,17 +1472,33 @@ async def sys_loop(app):
             log.exception("statistiche di sistema")
 
 
+async def health_loop(app):
+    """Ogni mezz'ora controlla che la stazione senta qualcosa (vedi sensitivity.deafness)."""
+    await asyncio.sleep(15)
+    while True:
+        try:
+            app["health"] = await _ro(app, sensitivity.deafness)
+            app["notifier"].health_alert(app["health"])
+        except Exception:  # noqa: BLE001
+            log.exception("controllo della stazione")
+        await asyncio.sleep(1800)
+
+
 def build_app() -> web.Application:
     app = web.Application(middlewares=[cache_mw, auth_mw], client_max_size=20 * 1024 * 1024)
     app["cfg"] = config.load()
     app["data_dir"] = config.DATA_DIR
     os.makedirs(app["data_dir"], exist_ok=True)
     app["db"] = db.connect()
+    merged = catalogs.dedupe(app["db"])
+    if merged:
+        db.log(app["db"], "info", "cataloghi", f"uniti {merged} terremoti doppi (stessa fonte, identificativo cambiato)")
     app["heli"] = storage.Helicorder(app["data_dir"])
     app["events"] = storage.EventStore(app["data_dir"])
     app["hub"] = Hub()
     app["acq_status"] = None
     app["catalog_status"] = None
+    app["health"] = None
     app["cpu_last"] = None
     app["login_fails"] = {}
     app["mqtt_last"] = 0
@@ -1502,8 +1578,7 @@ def build_app() -> web.Application:
         loop = asyncio.get_running_loop()
         app["tasks"] = [loop.create_task(c) for c in (
             app["acq"].run(), n.outbox_loop(), n.tg_loop(), n.daily_loop(), catalog_loop(app), sys_loop(app),
-            app["led"].run(),
-            watch_config())]
+            app["led"].run(), health_loop(app), watch_config())]
 
     async def cleanup(app):
         app["led"].shutdown()

@@ -91,7 +91,7 @@ getent group gpio >/dev/null || groupadd -r gpio
 # ---------------------------------------------------------------- 3. utente, codice, dati
 step "Utente di servizio e file"
 id seismic >/dev/null 2>&1 || useradd -r -d "$DATA" -s /usr/sbin/nologin seismic
-for g in i2c gpio netdev systemd-journal; do getent group $g >/dev/null && usermod -aG $g seismic; done
+for g in i2c gpio netdev systemd-journal video; do getent group $g >/dev/null && usermod -aG $g seismic; done
 mkdir -p "$DEST" "$DATA"
 rsync -a --delete --exclude '__pycache__' "$ROOT/seismicpi" "$DEST/"
 cp "$ROOT/install.sh" "$ROOT/README.md" "$DEST/" 2>/dev/null || true

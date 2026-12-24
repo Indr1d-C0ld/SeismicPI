@@ -86,7 +86,7 @@ export default async function (root) {
     charts.V.setData(v.t, [vv]);
     const i0 = buf.ratioT.findIndex((t) => t >= v.t[0]);
     ratio.o.x.min = v.t[0]; ratio.o.x.max = v.t[v.t.length - 1];
-    ratio.o.hlines = [{ y: state.acq?.on_ratio || 4, color: cssVar('--bad'), label: 'attacco' }, { y: state.acq?.off_ratio || 1.6, color: cssVar('--warn'), label: 'stacco' }];
+    ratio.o.hlines = [{ y: state.acq?.on_ratio || state.cfg.trigger.on_ratio, color: cssVar('--bad'), label: 'attacco' }, { y: state.acq?.off_ratio || state.cfg.trigger.off_ratio, color: cssVar('--warn'), label: 'stacco' }];
     ratio.setData(buf.ratioT.slice(Math.max(0, i0)), [buf.ratio.slice(Math.max(0, i0))]);
     if (ts - slowT > 1000) {
       slowT = ts;

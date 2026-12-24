@@ -103,7 +103,8 @@ export class Chart {
       if (this.hidden.has(si) || (s.axis || 'y') !== axis) return;
       const arr = this.ys[si] || [];
       for (let i = Math.max(0, i0 - 1); i < Math.min(arr.length, i1 + 1); i++) {
-        const v = arr[i]; if (v == null || !Number.isFinite(v)) continue;
+        let v = arr[i]; if (v == null || !Number.isFinite(v)) continue;
+        if (this.o.stacked && s.type === 'bar') for (let k = 0; k < si; k++) if (!this.hidden.has(k)) v += this.ys[k]?.[i] || 0;
         if (cfg.log && v <= 0) continue;
         if (v < lo) lo = v; if (v > hi) hi = v;
       }

@@ -57,8 +57,9 @@ Permette di:
 - **Orologio dei campioni:** la frequenza reale dell'oscillatore del chip viene stimata sul lungo
   periodo (scarto tipico ±1-2%) e la fase viene agganciata all'ora di sistema, sincronizzata
   via NTP.
-- **Orientamento automatico** degli assi (quale asse è verticale) e **calibrazione** degli
-  offset con il sensore in bolla.
+- **Orientamento automatico** degli assi (quale asse è verticale), **rotazione al nord
+  geografico** dei canali E e N, e **calibrazione** degli offset con il sensore in bolla. Se il
+  sensore è storto di oltre 5° la calibrazione avvisa invece di nascondere l'inclinazione.
 - **Autotest di fabbrica** dell'accelerometro (procedura del datasheet) e **scansione del bus
   I2C** dalla dashboard.
 - Rilevamento di **buchi**, **overflow della FIFO** ed **errori I2C**, con riconnessione
@@ -79,19 +80,26 @@ Permette di:
   - **frequenza dominante**;
   - **rapporto H/V**;
   - picco STA/LTA.
+- **Misure al netto del rumore:** da PGA, PGV, Arias e CAV si toglie il contributo del rumore
+  misurato subito prima dell'evento. Il picco grezzo e il rapporto segnale/rumore restano
+  consultabili.
+- **Sensibilità dichiarata:** dal rumore del momento la stazione calcola lo scuotimento che fa
+  scattare il trigger e la **magnitudo minima rilevabile** a 10, 30, 50, 100 e 200 km.
+- **Avviso «stazione sorda»:** se per giorni non arriva nemmeno un passo o una porta, il box
+  probabilmente non è accoppiato al pavimento, e la dashboard e Telegram lo dicono.
 - **Intensità macrosismica** stimata (scala MMI/MCS) con le relazioni di Worden et al. (2012).
 - **Classificazione automatica** in impulso locale, rumore locale o possibile sisma, con indice
   di affidabilità e motivazione.
 - **Conferma dai cataloghi ufficiali:** per ogni terremoto INGV/EMSC/USGS si calcolano
   distanza, azimut e tempi d'arrivo teorici P/S alla stazione. Se un trigger cade nella finestra
-  giusta e il terremoto era plausibilmente percepibile, l'evento diventa **"sisma confermato"**.
+  giusta e il picco è compatibile con quel terremoto a quella distanza, l'evento diventa **"sisma confermato"**.
 
 ### Archivio
 - **Forme d'onda di ogni evento** conservate senza scadenza, con export **miniSEED** (leggibile
   da ObsPy, SeisComP, Swarm), **CSV**, **JSON** e **PNG**.
 - **Dati grezzi continui** in RAM (ultime N ore), su SD (N giorni) oppure disattivati.
 - **Rullo (helicorder):** inviluppi min/max a 2 Hz per 4 canali (E, N, Z, modulo), 2,8 MB al
-  giorno, conservati per mesi.
+  giorno, conservati per un anno.
 - **Statistiche al minuto:** rumore RMS per asse, picchi, componente statica (inclinazione),
   temperatura, frequenza effettiva, qualità dei dati.
 - **Telemetria del Raspberry:** CPU, temperatura, frequenza, RAM, disco, byte scritti sulla
@@ -101,7 +109,7 @@ Permette di:
 
 ### Dashboard web
 - **Panoramica:** stato, segnale in tempo reale, STA/LTA, ultimi eventi, rullo delle ultime ore,
-  rumore delle 24 ore, terremoti vicini.
+  rumore delle 24 ore, terremoti vicini e che cosa può sentire la stazione.
 - **Segnale live:**
   - tre assi più il modulo, con finestra e filtri regolabili;
   - spettro di ampiezza e spettrogramma;
@@ -123,7 +131,7 @@ Permette di:
   - lettura delle fasi P e S con stima della distanza;
   - mappa dell'epicentro e scorrimento all'evento precedente o successivo.
 - **Cataloghi ufficiali:** mappa, tabella e grafico magnitudo-distanza dei terremoti rilevati e
-  non rilevati.
+  non rilevati, con la curva della magnitudo minima percepibile.
 - **Statistiche:**
   - eventi per giorno, ora e classe, istogramma e curva cumulativa della PGA;
   - mappa del rumore giorno × ora;
@@ -138,6 +146,8 @@ Permette di:
   - sessioni, backup e ripristino;
   - riavvio e spegnimento;
   - impostazione dell'ora dal browser.
+- **Vista pubblica** facoltativa in sola lettura, senza dati privati (vedi
+  [Sicurezza](#sicurezza)).
 - Tema chiaro e scuro, unità a scelta (mg, cm/s², m/s²), orari locali o UTC, layout adatto al
   telefono, **guida integrata**.
 
@@ -308,6 +318,12 @@ cd ~/seismicpi && git pull && sudo ./install.sh
 Codice e servizi vengono aggiornati; dati, configurazione, password della dashboard e
 dell'Access Point restano.
 
+**Passaggio alla 2.1:** i nuovi valori del trigger e la conservazione del rullo (365 giorni) arrivano
+da soli solo se non avevi mai toccato quelli vecchi; altrimenti restano i tuoi, e si possono cambiare
+in *Rilevamento → Consigliato* e *Sistema → Archiviazione*. Gli eventi già registrati conservano le
+misure di allora, non corrette dal rumore. Se *Stazione* indica una rotazione rispetto al nord, da
+questa versione viene applicata davvero ai canali E e N.
+
 La dashboard è su **`http://seismicpi.local`** oppure sull'indirizzo IP del Pi.
 
 ---
@@ -337,7 +353,7 @@ La dashboard è su **`http://seismicpi.local`** oppure sull'indirizzo IP del Pi.
 
 | Pagina | Cosa contiene |
 |---|---|
-| **Panoramica** | stato di sensore, rumore, trigger, eventi delle 24 ore, ultimo evento e sistema; segnale in tempo reale con STA/LTA; ultimi eventi; rullo delle ultime 3 ore; rumore delle 24 ore; terremoti vicini dai cataloghi |
+| **Panoramica** | stato di sensore, rumore, trigger, eventi delle 24 ore, ultimo evento e sistema; segnale in tempo reale con STA/LTA; ultimi eventi; rullo delle ultime 3 ore; rumore delle 24 ore; magnitudo minima rilevabile per distanza; terremoti vicini dai cataloghi; avvisi se il sensore è storto o la stazione non sente nulla |
 | **Segnale live** | 3 componenti separate o sovrapposte più il modulo 3D; finestra da 10 s a 2 min; filtri passa-alto e passa-banda; spettro (Welch) e spettrogramma per componente; moto della particella; picchi, RMS e frequenze dominanti; pausa; registrazione manuale di 60 s; "Simula sisma" con il driver simulato |
 | **Rullo** | tamburo in diretta o di un giorno qualsiasi; canale Z/E/N/3D; righe da 5 a 60 minuti; durata da 3 a 24 ore; guadagno; stile carta o scuro; limite all'interlinea; marcatori degli eventi e degli arrivi P/S; tooltip con ora e ampiezza; clic per il sismogramma; PNG; impostazioni salvabili come predefinite |
 | **Registro eventi** | filtri per periodo, classe, etichetta, PGA, MMI, preferiti, conferma e testo; ordinamento su ogni colonna; selezione multipla (etichetta, preferiti, eliminazione); export CSV |
@@ -345,16 +361,17 @@ La dashboard è su **`http://seismicpi.local`** oppure sull'indirizzo IP del Pi.
 | **Sismogramma (finestra)** | qualsiasi intervallo dell'archivio grezzo aperto dal rullo, con gli stessi strumenti del dettaglio evento ed export miniSEED/CSV |
 | **Cataloghi ufficiali** | terremoti INGV/EMSC/USGS su mappa e in tabella (magnitudo, zona, profondità, distanza, azimut, arrivo P teorico con link al sismogramma, evento locale associato); grafico magnitudo-distanza; aggiornamento manuale |
 | **Statistiche** | *Eventi*: per giorno e classe, distribuzione oraria, istogramma e curva cumulativa della PGA, frequenza-durata per classe, eventi più forti, percentuale di terremoti vicini rilevati. *Rumore*: RMS per componente, dinamica, percentili, mappa giorno × ora, profilo orario, frequenza effettiva, qualità dei dati. *Inclinazione*: tilt in µrad, componente verticale statica, temperatura e deriva termica. *Sistema*: CPU, RAM, temperatura, frequenza, scritture su SD, traffico, segnale Wi-Fi, sottotensione. *Archivio*: occupazione e scritture stimate |
-| **Rilevamento** | parametri STA/LTA, trigger assoluto, durate, pre/post evento, filtri digitali; preimpostazioni (sensibile, bilanciato, robusto, telesismi); STA/LTA in diretta con le soglie |
-| **Sensore** | stato, chip, frequenza misurata, contatori; calibrazione, orientamento, misura del rumore, autotest, scansione I2C, riapertura; configurazione completa e assi |
+| **Rilevamento** | parametri STA/LTA, trigger assoluto, durate, pre/post evento, filtri digitali; preimpostazioni (consigliato, classico, robusto, telesismi); STA/LTA in diretta con le soglie |
+| **Sensore** | stato, chip, frequenza misurata, inclinazione, contatori; calibrazione, orientamento, misura del rumore, autotest, scansione I2C, riapertura; configurazione completa e assi |
 | **Stazione e posizione** | nome e codici SEED; coordinate da mappa o dal GPS del telefono; quota; rotazione rispetto al nord; note sul sito; unità e fuso degli orari |
 | **Allerte** | sospensione rapida; LED di stato (modalità, soglia, prova dei lampeggi); Telegram (token, chat autorizzate, verifica, prove); regole; cataloghi; allerte di sistema e riepilogo giornaliero; webhook, MQTT e GPIO; storico e coda delle notifiche |
 | **Rete** | stato della connessione, indirizzi, segnale; adattatore (driver, USB, supporto AP); reti salvate con priorità; scansione; Access Point (forzatura, nome, password, canale, tempi); cronologia dei cambi |
 | **Sistema** | *Hardware*: SoC, frequenze, tensioni e clock del VideoCore, throttling, RAM, scheda SD, rete, USB, I2C, processi. *Archiviazione*: modalità dei dati grezzi, periodi di conservazione, pulizie manuali. *Servizi*: stato, riavvio, registro e journal. *Accesso*: password, utente, consultazione pubblica in sola lettura, sessioni. *Backup*. *Alimentazione e orologio* |
 | **Guida** | schema di collegamento, montaggio, lettura degli eventi, scala di intensità, accesso, problemi comuni |
 
-L'accesso può essere riservato all'amministratore oppure aperto **in sola lettura** a chi è
-nella rete di casa (Sistema → Accesso). Le impostazioni restano comunque protette.
+L'accesso può essere riservato all'amministratore oppure aperto **in sola lettura** (Sistema →
+Accesso). I visitatori vedono Monitoraggio e Guida; le pagine di configurazione e i dati privati
+restano all'amministratore.
 
 ---
 
@@ -363,41 +380,65 @@ nella rete di casa (Sistema → Accesso). Le impostazioni restano comunque prote
 **Pipeline per ogni campione** (sul Pi, in Python puro):
 
 ```
-conteggi del chip ─▶ orientamento E/N/Z ─▶ g ─┬─▶ passa-alto 0,2 Hz ─▶ live, rullo, PGA, statistiche
-                                              │                     └▶ integrazione + passa-alto ─▶ PGV
-                                              └─▶ passa-banda 1–20 Hz ─▶ energia ─▶ STA/LTA ─▶ trigger
+conteggi del chip ─▶ assi E/N/Z ─▶ nord ─▶ g ─┬─▶ passa-alto 0,2 Hz ─┬▶ live, rullo, statistiche
+                                              │                      ├▶ passa-basso 20 Hz ─▶ PGA
+                                              │                      └▶ integrazione ─▶ PGV
+                                              └─▶ passa-banda 1,5–12 Hz ─▶ energia ─▶ STA/LTA ─▶ trigger
 ```
 
-- **STA/LTA:** l'energia media degli ultimi istanti (STA, default 0,6 s) viene confrontata con
-  quella del rumore di fondo (LTA, 30 s).
-  - L'evento inizia quando il rapporto supera la soglia di attacco (4) e lo STA supera un minimo
-    assoluto, così le notti quietissime non generano falsi trigger.
-  - L'evento termina quando il rapporto scende sotto la soglia di stacco (1,6) per tutto il
+- **STA/LTA:** l'energia media degli ultimi istanti (STA, 1,5 s) viene confrontata con quella
+  del rumore di fondo (LTA, 60 s).
+  - L'evento inizia quando il rapporto supera la soglia di attacco (1,9) e lo STA supera un
+    minimo assoluto, così le notti quietissime non generano falsi trigger.
+  - L'evento termina quando il rapporto scende sotto la soglia di stacco (1,3) per tutto il
     post-evento.
+  - I valori sono tarati sul rumore vero di un MPU-6050: in una simulazione di 59 giorni di solo
+    rumore il rapporto non supera 1,64. Rispetto al classico 0,6/30/4 il trigger scatta con circa
+    4 mg invece di 6,5-7.
+- **Correzione del rumore:** un MEMS con 2-3 mg di rumore mostra "picchi" di 6-10 mg anche da
+  fermo, che presi così com'è diventerebbero intensità III.
+  - I picchi si misurano sotto i 20 Hz e da ognuno si sottrae in quadratura il rumore misurato
+    prima dell'evento: √(picco² − (k·rumore)²).
+  - Nelle prove con terremoti sintetici sommati a rumore vero l'errore mediano sulla PGA è entro
+    circa il 10% da 5 mg in su, un po' di più per le scosse più brevi.
+  - Una registrazione manuale in cui nulla emerge dal rumore ha PGA 0.
 - **Intensità:** si usa MMI = f(PGA) sotto il V grado e la media con MMI = f(PGV) sopra,
   secondo Worden et al. (2012), BSSA 102(1). È l'intensità **nel punto del sensore**: dipende
   da piano, edificio e fissaggio.
 - **Frequenza dominante:**
-  - si contano le oscillazioni sopra 2,5 volte il rumore di fondo (trigger di Schmitt), così il
-    rumore bianco del MEMS non falsa il conteggio;
+  - è la mediana dei semiperiodi delle oscillazioni che superano 2,5 volte il rumore di fondo
+    (trigger di Schmitt), così il rumore bianco del MEMS non falsa la misura;
   - se le oscillazioni sono poche si usa il rapporto PGA/(2π·PGV).
+- **Durata del segnale:** tempo in cui l'energia emerge dal rumore. È diversa dalla durata sopra
+  soglia, che la STA allunga anche dopo la fine del segnale.
 - **Classificazione (euristica):**
 
   | Classe | Condizione |
   |---|---|
-  | impulso | durata < 2 s e frequenza > 9 Hz |
-  | rumore locale | frequenza > 13 Hz o durata breve |
-  | possibile sisma | durata ≥ 2,5 s e frequenza 0,3–12 Hz |
+  | impulso | frequenza > 10 Hz e segnale più breve di 2 s |
+  | rumore locale | frequenza > 10 Hz e segnale più lungo |
+  | possibile sisma | frequenza 0,3–10 Hz |
+  | non classificato | segnale troppo debole o breve per misurarne la frequenza, oppure sotto 0,3 Hz |
 
-  L'affidabilità del possibile sisma aumenta con durata, moto orizzontale prevalente (H/V) e
-  bassa frequenza.
+  L'affidabilità del possibile sisma parte bassa (35%) sotto i 2,5 s e aumenta con durata, moto
+  orizzontale prevalente (H/V) e bassa frequenza. Un colpo sordo o una serie di passi pesanti può
+  ancora sembrare una scossa vicina: decide la conferma dai cataloghi.
 - **Conferma dai cataloghi:** ogni 10 minuti, e pochi minuti dopo ogni possibile sisma, si
   interrogano i servizi FDSN.
   - Gli arrivi P e S sono stimati con velocità crostali medie e, oltre i 1500 km, con una
     tabella IASP91 semplificata.
   - Un evento locale viene associato solo se il trigger cade tra la P teorica e la coda della S,
-    e se il terremoto era **plausibilmente percepibile** da un MEMS: M ≥ 2 + 2·log₁₀(distanza /
-    10 km), cioè circa M2 a 10 km, M4 a 100 km, M6 a 1000 km.
+    e se il picco misurato è **compatibile** con lo scuotimento atteso per quel terremoto a quella
+    distanza (legge italiana ITA10, fino a 2,5 deviazioni sopra la mediana). Un passo in casa
+    durante un M3 a 200 km non è una conferma.
+  - Quando un'agenzia rivede un terremoto e ne cambia l'identificativo, la scheda si aggiorna
+    invece di raddoppiarsi.
+- **Magnitudo minima rilevabile:** si ottiene invertendo la stessa legge alla soglia di scatto del
+  momento. È una stima: la dispersione naturale è circa un fattore 2, e la legge è tarata per M
+  4,1–6,9 entro 200 km.
+- **Stazione sorda:** ogni mezz'ora si guardano le statistiche al minuto degli ultimi 7 giorni
+  (servono almeno 3 giorni di dati). Se nessun minuto supera 5,5 volte il rumore, il sensore sta
+  registrando solo se stesso.
 
 ---
 
@@ -407,7 +448,7 @@ conteggi del chip ─▶ orientamento E/N/Z ─▶ g ─┬─▶ passa-alto 0,2
 
 | Comando | Risposta |
 |---|---|
-| `/stato` | sensore, campionamento, rumore, STA/LTA, temperature, orologio, rete, disco |
+| `/stato` | sensore, campionamento, rumore, sensibilità, inclinazione, STA/LTA, temperature, orologio, rete, disco |
 | `/ultimi [n]` | ultimi eventi |
 | `/evento <id>` | dettagli e sismogramma |
 | `/grafico [s]` | sismogramma degli ultimi secondi (fino a 120) |
@@ -507,8 +548,9 @@ Le SD si consumano con le scritture continue. Questo progetto le riduce al minim
 | Dato | Dove finisce | Scritture sulla SD |
 |---|---|---|
 | Dati grezzi continui (~52 MB al giorno a 100 Hz) | **RAM** (`/dev/shm`, ultime 6 ore; oppure SD o disattivati) | 0 |
-| Rullo | SD, a blocchi ogni 5 minuti | ~2,8 MB/giorno |
-| Statistiche e telemetria | SQLite in modalità WAL, a gruppi di 10 minuti | ~0,5 MB/giorno |
+| Rullo | SD, a blocchi ogni 5 minuti | ~10 MB/giorno (2,8 di dati, il resto sono pagine da 4 KB riscritte) |
+| Statistiche e telemetria | SQLite in modalità WAL, a gruppi di 10 minuti in una sola transazione | ~2,3 MB/giorno |
+| Cataloghi | SQLite, solo i terremoti nuovi o cambiati | trascurabili |
 | Forme d'onda degli eventi | SD | 60–400 KB per evento |
 | Journal di sistema | RAM (`Storage=volatile`, 16 MB) | 0 |
 | Socket, stato della rete | `/run` (RAM) | 0 |
@@ -516,8 +558,12 @@ Le SD si consumano con le scritture continue. Questo progetto le riduce al minim
 | Swap | solo zram (`dphys-swapfile` disattivato) | 0 |
 | Filesystem | `noatime,commit=120`; timer `apt-daily` e `man-db` disattivati | ridotte |
 
-I byte effettivamente scritti al minuto sono visibili in **Sistema → Hardware** e nello storico
-**Statistiche → Sistema**.
+I byte effettivamente scritti sono visibili in **Sistema → Hardware**, nello storico **Statistiche →
+Sistema** e, accanto alla stima, in **Statistiche → Archivio** (misura delle ultime 24 ore, sistema
+operativo compreso).
+
+Con i dati grezzi in RAM, dopo 6 ore del segnale continuo resta solo il rullo. Chi vuole un archivio
+continuo può scegliere **SD** in *Sistema → Archiviazione*, al costo di ~52 MB al giorno.
 
 ---
 
@@ -547,6 +593,7 @@ Se la dashboard si ferma, l'acquisizione continua e le notifiche arretrate parto
 | `seismicpi/sensor/` | driver MPU-6050 (FIFO, autotest) e sensore simulato |
 | `seismicpi/dsp.py` | biquad Butterworth, integrazione, STA/LTA, intensità, distanze, tempi di percorso |
 | `seismicpi/analysis.py` | parametri degli eventi e classificazione |
+| `seismicpi/sensitivity.py` | scuotimento atteso (ITA10), soglia di scatto, magnitudo minima, stazione sorda |
 | `seismicpi/storage.py` | archivio a blocchi, rullo, forme d'onda degli eventi, pulizia |
 | `seismicpi/miniseed.py` | scrittura miniSEED 2.4 (record da 512 byte, INT16) |
 | `seismicpi/catalogs.py` | client FDSN, deduplicazione, associazione |
@@ -554,6 +601,7 @@ Se la dashboard si ferma, l'acquisizione continua e le notifiche arretrate parto
 | `seismicpi/netmgr.py`, `netwatch.py` | NetworkManager e Access Point |
 | `seismicpi/led.py` | LED di stato (motivi di lampeggio sul LED del kernel `gpio-led`) |
 | `seismicpi/web/` | server aiohttp e dashboard (JavaScript a moduli, nessuna dipendenza) |
+| `seismicpi/web/public.py` | vista pubblica: rotte consentite e dati tolti ai visitatori |
 | `seismicpi/admin.py` | comandi da terminale (password, configurazione) |
 
 **Formati dei dati:**
@@ -572,8 +620,9 @@ Se la dashboard si ferma, l'acquisizione continua e le notifiche arretrate parto
 ## API
 
 Tutto ciò che fa la dashboard passa da un'API JSON, utile per script e integrazioni. Le
-richieste di lettura richiedono una sessione, salvo con la consultazione pubblica attiva; quelle
-di scrittura richiedono l'amministratore.
+richieste di lettura richiedono una sessione; con la consultazione pubblica attiva restano aperte
+solo quelle elencate in [`public.py`](seismicpi/web/public.py), con risposte ripulite. Quelle di
+scrittura richiedono l'amministratore.
 
 | Area | Endpoint |
 |---|---|
@@ -598,9 +647,17 @@ di scrittura richiedono l'amministratore.
   limitato dopo troppi tentativi; i cookie di sessione sono `HttpOnly` e `SameSite=Strict`.
 - I **segreti** (token Telegram, password MQTT, segreto del webhook, password dell'Access Point)
   non vengono mai restituiti al browser.
+- **Vista pubblica** (disattivata per default): i visitatori ricevono solo le rotte elencate in
+  `seismicpi/web/public.py`; tutto il resto risponde 403, anche gli endpoint aggiunti in futuro.
+  - Dalle risposte spariscono rete, indirizzi, chat Telegram, hardware, note e testi delle allerte.
+  - La posizione è arrotondata a 0,1° (circa 10 km), e distanze e arrivi dei terremoti sono
+    ricalcolati da lì, così non si può risalire a quella vera.
+  - Il segnale in tempo reale resta visibile, e **può rivelare se in casa c'è qualcuno**: tienine
+    conto prima di aprire la vista fuori dalla LAN.
 - I servizi girano come utente `seismic` senza shell. La regola **polkit** gli concede solo:
   gestire NetworkManager, riavviare o spegnere il Pi, impostare l'ora e riavviare i servizi
-  `seismicpi-*`.
+  `seismicpi-*`. La dashboard ha anche il gruppo `video`, che serve a leggere sottotensione e
+  throttling con `vcgencmd`.
 - La porta 80 si apre con la sola capability `CAP_NET_BIND_SERVICE`, senza root.
 - La password dell'Access Point è **diversa per ogni installazione**.
 - La dashboard è HTTP, pensata per la rete di casa. Per raggiungerla da fuori usa una VPN (es.
@@ -644,6 +701,10 @@ python3 -m seismicpi.admin show-config                # configurazione senza seg
 L'MPU-6050 è un accelerometro **MEMS** nato per droni e smartphone. Ha un rumore di circa
 400 µg/√Hz, cioè **2-4 mg RMS** nella banda sismica.
 
+Con 1,5 mg di rumore nella banda di trigger la stazione scatta da circa 4 mg, che per la legge
+ITA10 significa più o meno M3,2 a 10 km, M5 a 50 km e M5,8 a 100 km. I valori della tua stazione sono
+in **Panoramica → Cosa può sentire la stazione**.
+
 - **Rileva:** scosse locali percepibili dalle persone (intensità III e oltre), terremoti
   regionali di magnitudo medio-alta e tutto il rumore domestico. Il rumore domestico viene
   classificato e studiato.
@@ -662,7 +723,10 @@ nuovo driver con la stessa interfaccia.
 |---|---|
 | "Sensore assente" | cablaggio (SDA sul pin 3, SCL sul pin 5, VCC sul 3,3 V), `i2cdetect -y 1`, I2C abilitato (`raspi-config`), riavvio dopo l'installazione |
 | Troppi eventi | soglia di attacco o PGA minima più alte, preimpostazione "Robusto", sensore lontano dai passaggi, etichette per capire le sorgenti |
-| Nessun evento | livello di rumore in Statistiche; prova con un colpo vicino al box (deve dare un "impulso") |
+| Nessun evento | card "Cosa può sentire la stazione" in Panoramica; prova con un colpo vicino al box (deve dare un "impulso") |
+| Avviso "stazione sorda" | box appoggiato su qualcosa di morbido o sensore non fissato: vedi [montaggio](docs/HARDWARE.md#montaggio-meccanico) |
+| Avviso di sensore inclinato | metti il box in bolla e ripeti la calibrazione; la sola calibrazione non raddrizza l'asse Z |
+| Sottotensione "sconosciuto" | il servizio non riesce a leggere né `vcgencmd` né il kernel: rilancia `install.sh`, che aggiunge il gruppo `video` |
 | Buchi o overflow FIFO | CPU satura (resta a 100 Hz), alimentatore debole, SD lenta |
 | Orari sbagliati | orologio non sincronizzato: Internet, ora dal browser o modulo RTC |
 | Il Pi non si collega al Wi-Fi dopo la prima scrittura | personalizzazione di Imager non applicata: `scripts/prepara-sd.sh` sulla SD dal PC; rete a 2,4 GHz per le chiavette USB |
@@ -683,6 +747,8 @@ modificarlo e ridistribuirlo; le versioni modificate devono restare sotto la ste
   [EMSC](https://www.emsc-csem.org/) (seismicportal.eu), [USGS](https://earthquake.usgs.gov/),
   tramite i servizi FDSN.
 - Mappe: © contributori di [OpenStreetMap](https://www.openstreetmap.org/copyright).
+- Attenuazione dello scuotimento (ITA10): Bindi, Pacor, Luzi, Puglia, Massa, Ameri & Paolucci (2011),
+  *Bulletin of Earthquake Engineering* 9, 1899–1920.
 - Relazioni intensità-moto del suolo: Worden, Gerstenberger, Rhoades & Wald (2012), *BSSA*
   102(1), 204–221.
 - Autotest dell'accelerometro: datasheet e register map dell'MPU-6000/MPU-6050 (InvenSense).
@@ -701,13 +767,18 @@ home seismograph:
 - STA/LTA and absolute-acceleration triggering;
 - per-event PGA, PGV, Arias intensity, CAV, dominant frequency, H/V ratio and estimated MMI
   intensity, with automatic classification;
+- **noise-corrected** measurements (sensor noise is removed in quadrature from peaks and energy) and
+  true-north rotation of the horizontal channels;
+- a live estimate of the **smallest detectable magnitude** by distance, plus a "deaf station" warning
+  when the box is not coupled to the floor;
 - a digital paper-style **helicorder**;
 - automatic confirmation against **INGV/EMSC/USGS** FDSN catalogues (distance, theoretical P/S
-  arrivals, detectability check);
+  arrivals, amplitude check against the ITA10 attenuation law);
 - **Telegram bot** alerts with seismogram images and commands, plus webhook, MQTT/Home
   Assistant and GPIO outputs;
 - a dependency-free, offline-capable admin **dashboard** (live traces, spectra, spectrograms,
-  particle motion, P/S picking, statistics, full configuration, Pi hardware telemetry);
+  particle motion, P/S picking, statistics, full configuration, Pi hardware telemetry), with an
+  optional read-only **public view** that hides exact location and private data;
 - an emergency **Wi-Fi access point** when no known network is available;
 - an SD-card-friendly storage design (raw data in RAM, batched writes, volatile journal).
 

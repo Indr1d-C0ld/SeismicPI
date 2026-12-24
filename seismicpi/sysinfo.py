@@ -25,13 +25,34 @@ def cpu_temp() -> float | None:
         return None
 
 
+HWMON = os.environ.get("SEISMICPI_HWMON", "/sys/class/hwmon")
+
+
+def _hwmon_undervoltage() -> bool | None:
+    """Allarme di sottotensione del driver del kernel raspberrypi-hwmon, leggibile da chiunque."""
+    try:
+        for d in sorted(os.listdir(HWMON)):
+            with open(os.path.join(HWMON, d, "name")) as f:
+                if f.read().strip() != "rpi_volt":
+                    continue
+            with open(os.path.join(HWMON, d, "in0_lcrit_alarm")) as f:
+                return f.read().strip() == "1"
+    except OSError:
+        pass
+    return None
+
+
 def throttled() -> dict | None:
-    """Stato di sotto-alimentazione/throttling del firmware Raspberry (vcgencmd)."""
+    """Stato di sotto-alimentazione/throttling del firmware Raspberry (vcgencmd, che richiede il
+    gruppo «video»). Se non risponde si ripiega sul kernel, che conosce solo la sottotensione attuale;
+    None = non si sa, che è diverso da «tutto bene»."""
     try:
         out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5).stdout
         v = int(out.strip().split("=")[1], 16)
     except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
-        return None
+        uv = _hwmon_undervoltage()
+        return None if uv is None else {"raw": None, "undervoltage_now": uv, "throttled_now": None,
+                                        "undervoltage_past": None, "throttled_past": None}
     return {"raw": hex(v), "undervoltage_now": bool(v & 1), "throttled_now": bool(v & 4),
             "undervoltage_past": bool(v & 0x10000), "throttled_past": bool(v & 0x40000)}
 

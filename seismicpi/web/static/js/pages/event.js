@@ -14,13 +14,15 @@ export default async function (root, args) {
     markers.push({ x: cat.t_p, color: '#a855f7', label: 'P teorica', dash: [2, 3], row: 1 });
     markers.push({ x: cat.t_s, color: '#06b6d4', label: 'S teorica', dash: [2, 3], row: 1 });
   }
-  const kv = (pairs) => h('div', { class: 'kv' }, pairs.flatMap(([k, v]) => [h('span', {}, k), h('span', {}, v)]));
+  const kv = (pairs) => h('div', { class: 'kv' }, pairs.filter(Boolean).flatMap(([k, v]) => [h('span', {}, k), h('span', {}, v)]));
   const params = kv([
     ['Trigger', `${fmtDT(e.t_trigger)} (${fmtMs(e.t_trigger).slice(-4)})`],
     ['Origine trigger', { stalta: 'STA/LTA', pga: 'soglia di accelerazione', manuale: 'manuale', test: 'prova' }[e.trigger_reason] || e.trigger_reason],
     ['Durata sopra soglia', `${num(e.duration, 2)} s`],
+    e.extra?.net_duration != null ? ['Durata del segnale', `${num(e.extra.net_duration, 1)} s sopra il rumore`] : null,
     ['Finestra registrata', `${num(e.t_end - e.t_start, 0)} s · ${e.samples} campioni a ${num(e.fs, 2)} Hz`],
-    ['PGA (modulo 3D)', fmtAcc(e.pga)],
+    ['PGA (modulo 3D)', e.extra?.below_noise ? `sotto il rumore (< ${fmtAcc(e.extra.below_noise)})` : fmtAcc(e.pga)],
+    e.pga_raw != null ? ['Picco grezzo / rumore', `${fmtAcc(e.pga_raw, false)} / ${fmtAcc(e.noise_mg)} RMS · picco ${num(e.snr, 1)} volte il rumore`] : null,
     ['PGA E / N / Z', `${fmtAcc(e.pga_e, false)} / ${fmtAcc(e.pga_n, false)} / ${fmtAcc(e.pga_z)}`],
     ['PGV max', `${num(e.pgv, 4)} cm/s (E ${num(e.pgv_e, 4)} · N ${num(e.pgv_n, 4)} · Z ${num(e.pgv_z, 4)})`],
     ['Intensità di Arias', `${num(e.arias * 1000, 4)} mm/s`],
@@ -37,7 +39,7 @@ export default async function (root, args) {
     h('div', { class: 'row' }, classBadge(e.class), h('span', { class: 'muted' }, `${e.class_desc} · affidabilità ${Math.round((e.confidence || 0) * 100)}%`)),
     e.extra?.why ? h('div', { class: 'muted' }, 'Motivo: ', e.extra.why) : null,
     e.extra?.auto_class ? h('div', { class: 'muted' }, `Classificazione automatica originale: ${state.meta.classes[e.extra.auto_class] || e.extra.auto_class}`) : null,
-    h('div', { class: 'faint', style: { fontSize: '12px' } }, 'L\'intensità è stimata da PGA/PGV (Worden et al. 2012) nel punto in cui si trova il sensore: dipende molto dal piano e dal fissaggio.'));
+    h('div', { class: 'faint', style: { fontSize: '12px' } }, 'L\'intensità è stimata da PGA/PGV (Worden et al. 2012) nel punto in cui si trova il sensore: dipende molto dal piano e dal fissaggio. PGA e PGV sono misurate fino a 20 Hz e al netto del rumore del sensore.'));
 
   // annotazioni
   const labelSel = h('select', { disabled: !state.admin }, h('option', { value: '' }, '– nessuna –'), Object.entries(state.meta.labels).map(([k, v]) => h('option', { value: k, selected: e.label === k }, v)));
@@ -51,7 +53,7 @@ export default async function (root, args) {
   const annot = h('div', { class: 'stack' },
     h('label', { class: 'field' }, h('span', {}, 'Etichetta (cosa l\'ha causato)'), labelSel),
     h('label', { class: 'field' }, h('span', {}, 'Classe'), classSel),
-    h('label', { class: 'field' }, h('span', {}, 'Note'), notes),
+    state.admin ? h('label', { class: 'field' }, h('span', {}, 'Note'), notes) : null,
     h('label', { class: 'inline' }, star, '★ preferito (non viene eliminato dalle pulizie)'),
     state.admin ? h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: saveNotes }, 'Salva')) : null);
 
@@ -63,6 +65,7 @@ export default async function (root, args) {
       ['Origine', fmtDT(cat.t_origin)], ['Profondità', `${num(cat.depth_km, 1)} km`],
       ['Distanza / azimut', cat.dist_km != null ? `${num(cat.dist_km, 0)} km · ${num(cat.azimuth, 0)}°` : '–'],
       ['Arrivo P / S teorico', `${fmtMs(cat.t_p)} / ${fmtMs(cat.t_s)}`],
+      cat.expected_pga != null ? ['PGA attesa / misurata', `${fmtAcc(cat.expected_pga, false)} / ${fmtAcc(e.pga)} (attesa: mediana ITA10 su roccia, un fattore 2 è normale)`] : null,
       ['Trigger − P teorica', `${num(e.t_trigger - cat.t_p, 1)} s`]]));
   } else catBody.append(h('div', { class: 'muted' }, 'Nessun terremoto di catalogo associato.'));
   if (state.admin && e.candidates?.length) {
@@ -73,7 +76,7 @@ export default async function (root, args) {
   let map = null;
   if (st.latitude != null && cat) {
     map = new TileMap({ height: 260 });
-    map.setMarkers([{ lat: st.latitude, lon: st.longitude, color: '#2563eb', square: true, title: 'stazione' }, { lat: cat.lat, lon: cat.lon, color: '#ef4444', size: 10 + cat.mag * 3, title: cat.place }]);
+    map.setMarkers([{ lat: st.latitude, lon: st.longitude, color: '#2563eb', square: true, title: st.approximate ? 'zona della stazione (posizione approssimata)' : 'stazione' }, { lat: cat.lat, lon: cat.lon, color: '#ef4444', size: 10 + cat.mag * 3, title: cat.place }]);
     catBody.append(map.el);
     setTimeout(() => map.fit([[st.latitude, st.longitude], [cat.lat, cat.lon]]), 50);
   }

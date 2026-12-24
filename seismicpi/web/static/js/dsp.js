@@ -27,13 +27,15 @@ export class Biquad {
 export function filter(arr, fs, { hp = 0, lp = 0, zeroPhase = false, order = 2 } = {}) {
   const stages = [];
   for (let i = 0; i < order / 2; i++) {
-    if (hp > 0 && hp < fs / 2) stages.push(() => new Biquad('hp', hp, fs));
-    if (lp > 0 && lp < fs / 2) stages.push(() => new Biquad('lp', lp, fs));
+    if (hp > 0 && hp < fs / 2) stages.push(['hp', hp]);
+    if (lp > 0 && lp < fs / 2) stages.push(['lp', lp]);
   }
   const run = (src) => {
     const first = src.find((v) => v != null) ?? 0;     // ogni passata parte dal proprio primo valore
     const out = new Array(src.length);
-    const fl = stages.map((s) => { const f = s(); f.prime(first); return f; });
+    // a regime dopo un passa-alto non resta nulla: gli stadi seguenti partono da zero, non dalla gravità
+    let rest = first;
+    const fl = stages.map(([kind, f0]) => { const f = new Biquad(kind, f0, fs); f.prime(rest); if (kind === 'hp') rest = 0; return f; });
     let last = first;
     for (let i = 0; i < src.length; i++) {
       let x = src[i];
@@ -129,13 +131,19 @@ export function spectrogram(arr, fs, nfft = 128, hop = 32) {
 }
 
 // STA/LTA classico, utile per rivedere il trigger sugli eventi
-export function stalta(arr, fs, sta = 0.6, lta = 30) {
-  const cs = 1 / (sta * fs), cl = 1 / (lta * fs);
-  let s = 0, l = 0; const out = new Array(arr.length); const warm = Math.min(arr.length, lta * fs);
+// Come sul Pi: la LTA parte dalla media dei primi `warm` secondi e, se richiesto, si ferma fra la
+// soglia di attacco e quella di stacco. La finestra di un evento ha pochi secondi di pre-evento, meno
+// della LTA: chi chiama passa in `warm` quelli disponibili.
+export function stalta(arr, fs, { sta, lta, warm = lta, on = 0, off = 0 }) {
+  const cs = 1 / (sta * fs), cl = 1 / (lta * fs), nw = Math.max(1, Math.floor(Math.min(warm, lta) * fs));
+  let s = 0, l = 0, frozen = false; const out = new Array(arr.length);
   for (let i = 0; i < arr.length; i++) {
     const x = arr[i] ?? 0, cf = x * x;
-    s += (cf - s) * cs; l += (cf - l) * cl;
-    out[i] = i < warm * 0.3 ? null : l > 0 ? s / l : 0;
+    if (i < nw) { l += (cf - l) / (i + 1); s += (cf - s) * Math.max(cs, 1 / (i + 1)); out[i] = null; continue; }
+    s += (cf - s) * cs;
+    if (!frozen) l += (cf - l) * cl;
+    out[i] = l > 0 ? s / l : 0;
+    if (on > 0) frozen = frozen ? out[i] > off : out[i] > on;
   }
   return out;
 }

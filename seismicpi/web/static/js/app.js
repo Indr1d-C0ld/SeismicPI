@@ -34,13 +34,14 @@ const PAGES = [
   { path: 'finestra', title: 'Sismogramma', mod: 'window', hidden: true },
   { path: 'cataloghi', title: 'Cataloghi ufficiali', icon: 'globe', mod: 'catalog' },
   { path: 'statistiche', title: 'Statistiche', icon: 'chart', mod: 'stats' },
-  { sec: 'Configurazione' },
-  { path: 'rilevamento', title: 'Rilevamento', icon: 'trigger', mod: 'trigger' },
-  { path: 'sensore', title: 'Sensore', icon: 'chip', mod: 'sensor' },
-  { path: 'stazione', title: 'Stazione e posizione', icon: 'pin', mod: 'station' },
-  { path: 'allerte', title: 'Allerte', icon: 'bell', mod: 'alerts' },
-  { path: 'rete', title: 'Rete', icon: 'wifi', mod: 'network' },
-  { path: 'sistema', title: 'Sistema', icon: 'cog', mod: 'system' },
+  // admin: il server non dà questi dati ai visitatori (vedi web/public.py)
+  { sec: 'Configurazione', admin: true },
+  { path: 'rilevamento', title: 'Rilevamento', icon: 'trigger', mod: 'trigger', admin: true },
+  { path: 'sensore', title: 'Sensore', icon: 'chip', mod: 'sensor', admin: true },
+  { path: 'stazione', title: 'Stazione e posizione', icon: 'pin', mod: 'station', admin: true },
+  { path: 'allerte', title: 'Allerte', icon: 'bell', mod: 'alerts', admin: true },
+  { path: 'rete', title: 'Rete', icon: 'wifi', mod: 'network', admin: true },
+  { path: 'sistema', title: 'Sistema', icon: 'cog', mod: 'system', admin: true },
   { sec: 'Aiuto' },
   { path: 'guida', title: 'Guida', icon: 'book', mod: 'guide' },
 ];
@@ -95,6 +96,9 @@ function renderBanner() {
   if (st && !st.acq_connected) { msgs.push('Il servizio di acquisizione non risponde.'); warn = false; }
   else if (a && !a.sensor_ok) { msgs.push(`Sensore non disponibile: ${a.sensor_error || 'errore sconosciuto'} – controlla il cablaggio (Sensore → Diagnostica I2C).`); warn = false; }
   if (a && a.clock_synced === false) msgs.push('Orologio non sincronizzato via NTP: gli orari potrebbero essere sbagliati. In modalità Access Point puoi impostare l\'ora dal browser in Sistema.');
+  if (a?.tilt_deg > 5) msgs.push(`Sensore inclinato di ${num(a.tilt_deg, 0)}°: l'asse verticale è mescolato con quelli orizzontali. Mettilo in bolla e ricalibra.`);
+  if (st?.health?.state === 'deaf') msgs.push(`Stazione sorda? In ${st.health.days} giorni nessuna vibrazione ha superato il rumore del sensore, nemmeno un passo: controlla che il box sia fissato al pavimento.`);
+  if (st?.health?.state === 'flat') msgs.push('Segnale quasi nullo, sotto il rumore proprio del sensore: probabile guasto o lettura bloccata.');
   if (a && a.warmup < 1) msgs.push(`Avvio del trigger: calcolo del rumore di fondo (LTA) al ${Math.round(a.warmup * 100)}%.`);
   b.className = warn ? 'warn' : '';
   b.textContent = msgs.join('  ·  ');
@@ -109,7 +113,7 @@ function renderSide() {
   const st = state.status; if (!st) return;
   const s = st.system || {};
   $('#side-foot').replaceChildren(
-    h('div', {}, `v${st.version} · ${s.hostname || ''}`),
+    h('div', {}, `v${st.version}${s.hostname ? ' · ' + s.hostname : ' · vista pubblica'}`),
     h('div', {}, `CPU ${num(s.cpu_temp, 0)} °C · disco ${num(s.disk_pct, 0)}%`),
     h('div', {}, `eventi 24h: ${st.events_24h}`));
   const lb = $('#login-btn');
@@ -121,6 +125,7 @@ let cleanup = null, current = null;
 function buildNav() {
   const nav = $('#nav'); clear(nav);
   for (const p of PAGES) {
+    if (p.admin && !state.admin) continue;
     if (p.sec) { nav.append(h('div', { class: 'sec' }, p.sec)); continue; }
     if (p.hidden) continue;
     nav.append(h('a', { href: '#/' + p.path, 'data-path': p.path }, icon(p.icon), p.title));
@@ -138,6 +143,11 @@ async function route() {
   $('#page-title').textContent = page.title;
   document.title = `${page.title} · ${state.cfg?.station?.name || 'SeismicPi'}`;
   current = page;
+  if (page.admin && !state.admin) {
+    view.append(h('div', { class: 'note' }, h('p', {}, 'Questa pagina è riservata all\'amministratore della stazione.'),
+      h('button', { class: 'primary', onclick: loginDialog }, 'Accedi')));
+    return;
+  }
   const params = new URLSearchParams(hash.includes('?') ? hash.split('?')[1] : '');
   try {
     const mod = await import(`./pages/${page.mod}.js`);

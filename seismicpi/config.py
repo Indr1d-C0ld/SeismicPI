@@ -17,7 +17,10 @@ RUN_DIR = os.environ.get("SEISMICPI_RUN", "/run/seismicpi")             # tmpfs:
 RAM_DIR = os.environ.get("SEISMICPI_RAM", "/dev/shm/seismicpi")         # tmpfs grande: raw in RAM
 IPC_PATH = os.environ.get("SEISMICPI_IPC", os.path.join(RUN_DIR, "acq.sock"))
 
+SCHEMA = 2      # versione dei valori predefiniti: vedi upgrade()
+
 DEFAULTS: dict = {
+    "schema": SCHEMA,
     "station": {
         "name": "SeismicPi",
         "network": "XX",          # codice rete SEED (XX = sperimentale)
@@ -28,7 +31,7 @@ DEFAULTS: dict = {
         "elevation_m": 0.0,
         "floor": "piano terra",
         "site_notes": "",
-        "north_offset_deg": 0.0,  # di quanti gradi l'asse "N" del box è ruotato rispetto al nord
+        "north_offset_deg": 0.0,  # gradi in senso orario dal nord all'asse "N" del box: E e N vengono ruotati
         "timezone": "Europe/Rome",
     },
     "sensor": {
@@ -45,17 +48,20 @@ DEFAULTS: dict = {
     },
     "processing": {
         "display_highpass_hz": 0.2,
-        "trigger_highpass_hz": 1.0,
-        "trigger_lowpass_hz": 20.0,
+        "trigger_highpass_hz": 1.5,
+        "trigger_lowpass_hz": 12.0,
         "velocity_highpass_hz": 0.2,
+        "measure_lowpass_hz": 20.0,   # banda in cui si misurano PGA e intensità
     },
     "trigger": {
         "enabled": True,
         "channel": "vector",      # Z | E | N | horizontal | vector | any
-        "sta_s": 0.6,
-        "lta_s": 30.0,
-        "on_ratio": 4.0,
-        "off_ratio": 1.6,
+        # tarato sul rumore vero di un MPU-6050: in 59 giorni di solo rumore il rapporto non supera
+        # 1,64, quindi 1,9 non dà falsi allarmi e sente scosse di circa metà ampiezza rispetto a 0,6/30/4
+        "sta_s": 1.5,
+        "lta_s": 60.0,
+        "on_ratio": 1.9,
+        "off_ratio": 1.3,
         "min_sta_mg": 0.8,        # ampiezza RMS minima dello STA per poter scattare (mg)
         "pga_threshold_mg": 25.0, # trigger assoluto, indipendente da STA/LTA (0 = disattivo)
         "min_duration_s": 0.3,
@@ -71,7 +77,7 @@ DEFAULTS: dict = {
         "raw_mode": "ram",            # ram | sd | off
         "raw_ram_hours": 6,           # ore di dati grezzi tenute in RAM (≈2,2 MB/ora a 100 Hz)
         "raw_retention_days": 7,      # solo con raw_mode = sd
-        "helicorder_retention_days": 60,
+        "helicorder_retention_days": 365,   # ≈1 GB l'anno
         "stats_retention_days": 365,
         "min_free_mb": 300,
         "flush_interval_s": 120,      # scrittura dei raw su SD a blocchi (solo raw_mode = sd)
@@ -159,6 +165,13 @@ DEFAULTS: dict = {
     },
 }
 
+# valori predefiniti della versione 1. Il file salvato contiene sempre tutta la configurazione,
+# quindi i nuovi predefiniti da soli non arriverebbero mai a una stazione già installata
+_OLD_TRIGGER = {("trigger", "sta_s"): 0.6, ("trigger", "lta_s"): 30.0, ("trigger", "on_ratio"): 4.0,
+                ("trigger", "off_ratio"): 1.6, ("processing", "trigger_highpass_hz"): 1.0,
+                ("processing", "trigger_lowpass_hz"): 20.0}
+_OLD_HELI = {("storage", "helicorder_retention_days"): 60}
+
 _lock = threading.Lock()
 
 
@@ -171,6 +184,28 @@ def deep_merge(base: dict, over: dict) -> dict:
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+def upgrade(user: dict) -> dict:
+    """Porta un file di una versione precedente ai nuovi predefiniti, ma solo dove l'utente non aveva
+    toccato nulla: basta un valore diverso nel gruppo e il gruppo resta com'è."""
+    user = copy.deepcopy(user)
+    if not isinstance(user.get("schema", 1), int) or user.get("schema", 1) >= SCHEMA:
+        return user
+    for group in (_OLD_TRIGGER, _OLD_HELI):
+        if all((user.get(a) or {}).get(b) == v for (a, b), v in group.items()):
+            for a, b in group:
+                user[a][b] = DEFAULTS[a][b]
+    user["schema"] = SCHEMA
+    return user
+
+
+def right_handed(axis_map: dict) -> bool:
+    """E, N e Z devono formare una terna destrorsa (E × N = Z); altrimenti il moto è specchiato e
+    nessuna rotazione verso il nord può rimetterlo a posto."""
+    m = [[(-1 if axis_map[ch][0] == "-" else 1) if axis_map[ch][1] == ax else 0 for ax in "xyz"] for ch in "ENZ"]
+    (a, b, c), (d, e, f), (g, h, i) = m
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) > 0
 
 
 class ConfigError(ValueError):
@@ -211,6 +246,7 @@ def validate(cfg: dict) -> dict:
     for k in ("display_highpass_hz", "trigger_highpass_hz", "velocity_highpass_hz"):
         _num(cfg, f"processing.{k}", 0.01, fs / 4)
     _num(cfg, "processing.trigger_lowpass_hz", 1, fs / 2 * 0.9)
+    _num(cfg, "processing.measure_lowpass_hz", 5, 100)
     if p["trigger_lowpass_hz"] <= p["trigger_highpass_hz"]:
         raise ConfigError("processing: il passa-basso deve essere sopra il passa-alto")
     t = cfg["trigger"]
@@ -242,6 +278,7 @@ def validate(cfg: dict) -> dict:
     _num(cfg, "storage.stats_retention_days", 7, 3650, True)
     _num(cfg, "storage.min_free_mb", 50, 100000, True)
     st = cfg["station"]
+    _num(cfg, "station.north_offset_deg", -360, 360)
     if st["latitude"] not in (None, ""):
         _num(cfg, "station.latitude", -90, 90)
     else:
@@ -276,6 +313,7 @@ def load(path: str = CONFIG_PATH) -> dict:
             user = json.load(f)
     except FileNotFoundError:
         user = {}
+    user = upgrade(user)
     cfg = deep_merge(DEFAULTS, user)
     try:
         return validate(cfg)
